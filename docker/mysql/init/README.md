@@ -8,5 +8,10 @@
 #
 # Urutan impor mengikuti nama berkas (01-..., 02-...). Berkas *.sh juga dijalankan.
 #
-# Untuk database yang SUDAH berjalan, impor manual:
-#   docker exec -i itrust-db mysql -uitrust -pitrust_password erp < erp.sql
+# PENTING — database yang SUDAH berjalan TIDAK ikut berubah saat erp.sql diedit.
+# Folder ini hanya dijalankan pada volume kosong. Untuk database yang sudah ada,
+# terapkan perubahan skema lewat migrasi:
+#   docker exec -i itrust-db sh -c 'MYSQL_PWD=<root_password> mysql -uroot erp' \
+#     < docker/mysql/migrate-payment-status.sql
+#
+# Lihat juga: ../../README.md (bagian migrasi skema).

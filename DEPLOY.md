@@ -231,6 +231,33 @@ Catatan:
 - Sesuaikan nama DB/user di `.env` dengan yang dibuat hosting (cPanel biasanya memberi prefix,
   mis. `user_aureuserp`).
 
+### 5.1 Mengubah skema pada database yang SUDAH berjalan
+
+Dump `docker/mysql/init/erp.sql` **hanya** diimpor saat volume database masih kosong. Pada
+instalasi yang sudah berisi data, **mengedit `erp.sql` tidak mengubah database** — perubahan
+skema harus diterapkan lewat migrasi.
+
+Contoh: kolom status pembayaran (`payment_status`) pada sales order & purchase order.
+Bila kolom ini belum ada, API menjawab **`500 {"message":"Server Error."}`** saat menyimpan
+order, karena model mencoba menyimpan atribut yang tidak dikenal.
+
+**Docker** (container `itrust-db`, DB `erp`):
+
+```bash
+# dari root repo aureuserp-yii2
+docker exec -i itrust-db sh -c 'MYSQL_PWD=root_password mysql -uroot erp' \
+  < docker/mysql/migrate-payment-status.sql
+```
+
+**MySQL biasa** (VPS/cPanel):
+
+```bash
+mysql -u <user> -p <database> < docker/mysql/migrate-payment-status.sql
+```
+
+Skrip migrasi bersifat **idempoten** — aman dijalankan berulang. Tidak perlu rebuild container
+API atau restart; Yii membaca skema tabel per request (schema cache tidak diaktifkan).
+
 ---
 
 ## 6. Konfigurasi `.env`
