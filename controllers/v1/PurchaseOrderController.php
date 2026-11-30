@@ -21,6 +21,7 @@ class PurchaseOrderController extends ResourceController
             'cancel' => ['POST'],
             'draft' => ['POST'],
             'toggle-lock' => ['POST'],
+            'payment-status' => ['POST'],
             'confirm-receipt-date' => ['POST'],
             'receipts' => ['GET'],
             'bills' => ['GET'],
@@ -134,6 +135,29 @@ class PurchaseOrderController extends ResourceController
         return [
             'data' => $this->serialize($order, $cfg, true),
             'message' => 'Purchase order lock state updated successfully.',
+        ];
+    }
+
+    public function actionPaymentStatus($id)
+    {
+        $cfg = $this->cfg();
+        $this->authorize('update', $cfg);
+        $order = $this->findModel($cfg, $id);
+
+        $payload = Yii::$app->request->getBodyParams();
+        $status = is_array($payload) ? (string) ($payload['payment_status'] ?? '') : '';
+
+        if (!in_array($status, [PurchaseOrder::PAYMENT_NOT_PAID, PurchaseOrder::PAYMENT_PARTIAL, PurchaseOrder::PAYMENT_PAID], true)) {
+            throw new ValidationException(['payment_status' => ['The selected payment_status is invalid.']]);
+        }
+
+        $order->payment_status = $status;
+        $order->save(false);
+        $order = (new PurchaseCalculator())->recompute($order);
+
+        return [
+            'data' => $this->serialize($order, $cfg, true),
+            'message' => 'Payment status updated successfully.',
         ];
     }
 

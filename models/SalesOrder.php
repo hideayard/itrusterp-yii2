@@ -13,6 +13,10 @@ class SalesOrder extends BaseModel
     public const STATE_SALE = 'sale';
     public const STATE_CANCEL = 'cancel';
 
+    public const PAYMENT_NOT_PAID = 'not_paid';
+    public const PAYMENT_PARTIAL = 'partial';
+    public const PAYMENT_PAID = 'paid';
+
     public static function tableName(): string
     {
         return 'sales_orders';
@@ -154,7 +158,7 @@ class SalesOrder extends BaseModel
     public static function apiFields(): array
     {
         return [
-            'id', 'name', 'state', 'invoice_status', 'client_order_ref', 'origin', 'reference',
+            'id', 'name', 'state', 'invoice_status', 'payment_status', 'client_order_ref', 'origin', 'reference',
             'date_order', 'validity_date', 'commitment_date', 'currency_rate',
             'amount_untaxed', 'amount_tax', 'amount_total', 'locked', 'require_signature',
             'require_payment', 'signed_by', 'signed_on', 'prepayment_percent', 'note', 'access_token',
@@ -207,6 +211,7 @@ class SalesOrder extends BaseModel
     {
         return [
             'partner_id' => ['required', 'integer', 'exists:partners_partners'],
+            'payment_status' => ['in:not_paid,partial,paid'],
             'payment_term_id' => ['required', 'integer', 'exists:accounts_payment_terms'],
             'date_order' => ['required', 'date'],
             'validity_date' => ['date'],

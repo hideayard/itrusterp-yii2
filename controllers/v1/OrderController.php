@@ -22,6 +22,7 @@ class OrderController extends ResourceController
             'cancel' => ['POST'],
             'set-as-quotation' => ['POST'],
             'toggle-lock' => ['POST'],
+            'payment-status' => ['POST'],
             'invoices' => ['GET'],
             'invoice' => ['POST'],
             'create-line' => ['POST'],
@@ -188,6 +189,29 @@ class OrderController extends ResourceController
         return [
             'data' => $this->serialize($order, $cfg, true),
             'message' => 'Order lock state updated successfully.',
+        ];
+    }
+
+    public function actionPaymentStatus($id)
+    {
+        $cfg = $this->cfg();
+        $this->authorize('update', $cfg);
+        $order = $this->findModel($cfg, $id);
+
+        $payload = Yii::$app->request->getBodyParams();
+        $status = is_array($payload) ? (string) ($payload['payment_status'] ?? '') : '';
+
+        if (!in_array($status, [SalesOrder::PAYMENT_NOT_PAID, SalesOrder::PAYMENT_PARTIAL, SalesOrder::PAYMENT_PAID], true)) {
+            throw new ValidationException(['payment_status' => ['The selected payment_status is invalid.']]);
+        }
+
+        $order->payment_status = $status;
+        $order->save(false);
+        $order = (new SalesCalculator())->recompute($order);
+
+        return [
+            'data' => $this->serialize($order, $cfg, true),
+            'message' => 'Payment status updated successfully.',
         ];
     }
 

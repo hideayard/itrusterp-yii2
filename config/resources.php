@@ -398,7 +398,7 @@ return [
         'model' => SalesOrder::class,
         'controller' => 'v1/order',
         'permission' => 'sale_order',
-        'exact' => ['id', 'state', 'partner_id', 'user_id', 'team_id', 'company_id', 'currency_id', 'invoice_status'],
+        'exact' => ['id', 'state', 'partner_id', 'user_id', 'team_id', 'company_id', 'currency_id', 'invoice_status', 'payment_status'],
         'partial' => ['name', 'client_order_ref'],
         'sorts' => ['id', 'name', 'state', 'date_order', 'amount_total', 'created_at', 'updated_at'],
         'includes' => [
@@ -418,6 +418,7 @@ return [
             ['verb' => 'POST', 'pattern' => '<id:\d+>/cancel', 'action' => 'cancel'],
             ['verb' => 'POST', 'pattern' => '<id:\d+>/set-as-quotation', 'action' => 'set-as-quotation'],
             ['verb' => 'POST', 'pattern' => '<id:\d+>/toggle-lock', 'action' => 'toggle-lock'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/payment-status', 'action' => 'payment-status'],
             ['verb' => 'GET', 'pattern' => '<order_id:\d+>/invoices', 'action' => 'invoices'],
             ['verb' => 'POST', 'pattern' => '<id:\d+>/invoice', 'action' => 'invoice'],
             // Baris order (custom item ATAU produk) — dikelola per baris.
@@ -471,7 +472,7 @@ return [
         'model' => PurchaseOrder::class,
         'controller' => 'v1/purchase-order',
         'permission' => 'purchase_purchase::order',
-        'exact' => ['id', 'state', 'partner_id', 'user_id', 'company_id', 'currency_id', 'invoice_status', 'receipt_status'],
+        'exact' => ['id', 'state', 'partner_id', 'user_id', 'company_id', 'currency_id', 'invoice_status', 'payment_status', 'receipt_status'],
         'partial' => ['name', 'partner_reference'],
         'sorts' => ['id', 'name', 'ordered_at', 'planned_at', 'untaxed_amount', 'total_amount', 'created_at'],
         'includes' => [
@@ -487,6 +488,7 @@ return [
             ['verb' => 'POST', 'pattern' => '<id:\d+>/cancel', 'action' => 'cancel'],
             ['verb' => 'POST', 'pattern' => '<id:\d+>/draft', 'action' => 'draft'],
             ['verb' => 'POST', 'pattern' => '<id:\d+>/toggle-lock', 'action' => 'toggle-lock'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/payment-status', 'action' => 'payment-status'],
             ['verb' => 'POST', 'pattern' => '<id:\d+>/confirm-receipt-date', 'action' => 'confirm-receipt-date'],
             ['verb' => 'GET', 'pattern' => '<order_id:\d+>/receipts', 'action' => 'receipts'],
             ['verb' => 'GET', 'pattern' => '<order_id:\d+>/bills', 'action' => 'bills'],

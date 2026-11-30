@@ -15,6 +15,10 @@ class PurchaseOrder extends BaseModel
     public const STATE_DONE = 'done';
     public const STATE_CANCELED = 'canceled';
 
+    public const PAYMENT_NOT_PAID = 'not_paid';
+    public const PAYMENT_PARTIAL = 'partial';
+    public const PAYMENT_PAID = 'paid';
+
     public static function tableName(): string
     {
         return 'purchases_orders';
@@ -114,7 +118,7 @@ class PurchaseOrder extends BaseModel
     {
         return [
             'id', 'name', 'description', 'priority', 'origin', 'partner_reference', 'state',
-            'invoice_status', 'receipt_status', 'untaxed_amount', 'tax_amount', 'total_amount',
+            'invoice_status', 'payment_status', 'receipt_status', 'untaxed_amount', 'tax_amount', 'total_amount',
             'total_cc_amount', 'currency_rate', 'mail_reminder_confirmed', 'mail_reception_confirmed',
             'mail_reception_declined', 'invoice_count', 'ordered_at', 'approved_at', 'planned_at',
             'calendar_start_at', 'incoterm_location', 'effective_date', 'report_grids',
@@ -164,6 +168,7 @@ class PurchaseOrder extends BaseModel
     {
         return [
             'partner_id' => ['required', 'integer', 'exists:partners_partners'],
+            'payment_status' => ['in:not_paid,partial,paid'],
             'currency_id' => ['required', 'integer', 'exists:currencies'],
             'ordered_at' => ['required', 'date'],
             'company_id' => ['required', 'integer', 'exists:companies', 'company_allowed'],
