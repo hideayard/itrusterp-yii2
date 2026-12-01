@@ -5,6 +5,7 @@ namespace app\controllers\v1;
 use Yii;
 use yii\db\Query;
 use app\components\ApiController;
+use app\components\CurrencyRateService;
 
 /**
  * Ringkasan untuk dashboard Accounting (dipakai halaman /accounting/dashboard).
@@ -108,13 +109,42 @@ class AccountDashboardController extends ApiController
             'amount_residual' => (float) $row['amount_residual'],
         ], $recent);
 
+        // --- Nominal IDR untuk dokumen (basis laporan) ------------------------
+        $rates = new CurrencyRateService();
+        $baseIdr = $rates->baseCurrencyId();
+        $toIdr = static fn (array $row) => $rates->toIdr(
+            (float) $row['amount_total'],
+            $row['currency_id'] !== null ? (int) $row['currency_id'] : $baseIdr,
+        );
+
+        $incomingIdr = 0.0;
+        $outgoingIdr = 0.0;
+        foreach ((new Query())
+            ->from('accounts_account_moves')
+            ->where(['state' => 'posted'])
+            ->andWhere(['in', 'move_type', ['out_invoice', 'in_invoice']])
+            ->all() as $row) {
+            $idr = $toIdr($row);
+            if ((string) $row['move_type'] === 'out_invoice') {
+                $incomingIdr += $idr;
+            } else {
+                $outgoingIdr += $idr;
+            }
+        }
+
         return [
             'data' => [
                 'cashflow' => $cashflow,
                 'income' => round($income, 2),
                 'expense' => round($expense, 2),
+                'income_idr' => $rates->toIdr((float) $income, $baseIdr),
+                'expense_idr' => $rates->toIdr((float) $expense, $baseIdr),
                 'receivable' => round($receivable, 2),
                 'payable' => round($payable, 2),
+                'receivable_idr' => $rates->toIdr((float) $receivable, $baseIdr),
+                'payable_idr' => $rates->toIdr((float) $payable, $baseIdr),
+                'incoming_idr' => round($incomingIdr, 2),
+                'outgoing_idr' => round($outgoingIdr, 2),
                 'recent_documents' => $documents,
             ],
         ];

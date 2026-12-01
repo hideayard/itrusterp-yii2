@@ -52,7 +52,7 @@ class CurrencyRate extends BaseModel
     {
         return [
             'name' => ['required', 'date'],
-            'rate' => ['required', 'number', 'gt:0'],
+            'rate' => ['required', 'number', 'min_num:0.000001'],
             'company_id' => ['integer', 'exists:companies', 'company_allowed'],
         ];
     }

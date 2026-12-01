@@ -40,6 +40,13 @@ class SalesCalculator
         $order->amount_tax = round($tax, 4);
         $order->amount_total = round($total, 4);
 
+        $rateService = new CurrencyRateService();
+        $currencyId = $order->currency_id !== null ? (int) $order->currency_id : $rateService->baseCurrencyId();
+        $order->currency_rate = $rateService->rate($currencyId);
+        $order->amount_untaxed_idr = $rateService->toIdr((float) $order->amount_untaxed, $currencyId);
+        $order->amount_tax_idr = $rateService->toIdr((float) $order->amount_tax, $currencyId);
+        $order->amount_total_idr = $rateService->toIdr((float) $order->amount_total, $currencyId);
+
         // Modul inventories tidak diport → sama seperti sumber saat plugin tidak terpasang.
         $order->delivery_status = 'no';
 

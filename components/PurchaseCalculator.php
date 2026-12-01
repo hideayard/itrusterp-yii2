@@ -38,7 +38,14 @@ class PurchaseCalculator
         $order->untaxed_amount = round($untaxed, 4);
         $order->tax_amount = round($tax, 4);
         $order->total_amount = round($total, 4);
+
+        $rateService = new CurrencyRateService();
+        $currencyId = $order->currency_id !== null ? (int) $order->currency_id : $rateService->baseCurrencyId();
+        $order->currency_rate = $rateService->rate($currencyId);
         $order->total_cc_amount = round($totalCc, 4);
+        $order->untaxed_amount_idr = $rateService->toIdr((float) $order->untaxed_amount, $currencyId);
+        $order->tax_amount_idr = $rateService->toIdr((float) $order->tax_amount, $currencyId);
+        $order->total_amount_idr = $rateService->toIdr((float) $order->total_amount, $currencyId);
 
         // Modul inventories tidak diport.
         $order->receipt_status = 'no';

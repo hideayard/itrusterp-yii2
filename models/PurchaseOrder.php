@@ -119,6 +119,7 @@ class PurchaseOrder extends BaseModel
         return [
             'id', 'name', 'description', 'priority', 'origin', 'partner_reference', 'state',
             'invoice_status', 'payment_status', 'receipt_status', 'untaxed_amount', 'tax_amount', 'total_amount',
+            'untaxed_amount_idr', 'tax_amount_idr', 'total_amount_idr',
             'total_cc_amount', 'currency_rate', 'mail_reminder_confirmed', 'mail_reception_confirmed',
             'mail_reception_declined', 'invoice_count', 'ordered_at', 'approved_at', 'planned_at',
             'calendar_start_at', 'incoterm_location', 'effective_date', 'report_grids',
@@ -134,6 +135,9 @@ class PurchaseOrder extends BaseModel
             'untaxed_amount' => 'float',
             'tax_amount' => 'float',
             'total_amount' => 'float',
+            'untaxed_amount_idr' => 'float',
+            'tax_amount_idr' => 'float',
+            'total_amount_idr' => 'float',
             'total_cc_amount' => 'float',
             'currency_rate' => 'float',
             'invoice_count' => 'int',
