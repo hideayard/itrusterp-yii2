@@ -279,7 +279,48 @@ AUREUS_COOKIE_VALIDATION_KEY=<kunci-acak-64-karakter>
 
 AUREUS_CORS_ORIGINS=https://itrust-erp.pages.dev
 AUREUS_TOKEN_TTL_DAYS=90
+
+# Notifikasi error ke Telegram (opsional; kosongkan untuk mematikan)
+AUREUS_TELEGRAM_BOT_TOKEN=
+AUREUS_TELEGRAM_CHAT_ID=
+AUREUS_TELEGRAM_THREAD_ID=
+AUREUS_TELEGRAM_LOG_LEVELS=error
+AUREUS_TELEGRAM_MIN_INTERVAL=60
 ```
+
+### 6.1 Notifikasi error ke Telegram
+
+Error backend bisa dikirim otomatis ke Telegram — berguna untuk memantau server
+tanpa membuka log. Cukup isi dua variabel; bila salah satu kosong, fitur mati.
+
+**Cara mendapatkan nilainya:**
+
+1. Chat **@BotFather** di Telegram → `/newbot` → salin **token**
+   (bentuk `123456789:AAH...`) → isi `AUREUS_TELEGRAM_BOT_TOKEN`.
+2. Buat grup (mis. "ERP Error") → tambahkan bot ke grup.
+3. Ambil chat ID: kirim pesan apa pun ke grup, lalu buka
+   `https://api.telegram.org/bot<TOKEN>/getUpdates` dan lihat `"chat":{"id":...}`.
+   Untuk grup, ID biasanya negatif (mis. `-1001234567890`).
+
+### 6.2 Grup dengan Topics (forum)
+
+Bila grup memakai **Topics**, pesan tanpa topik akan masuk ke "General".
+Untuk mengarahkan ke topik tertentu, isi `AUREUS_TELEGRAM_THREAD_ID`:
+
+1. Buka grup → klik kanan topik tujuan → **Copy Link**. URL berbentuk
+   `https://t.me/c/1234567890/42` — angka terakhir (`42`) adalah thread ID.
+2. Isi `AUREUS_TELEGRAM_THREAD_ID=42`.
+
+Alternatif: kirim pesan di topik itu, lalu lihat `getUpdates` dan ambil
+`"message_thread_id"` dari objek `message`.
+
+**Yang dikirim:** level `error` (default, bisa `error,warning`), memuat app id,
+waktu UTC, kategori, pesan exception, lokasi file:baris, dan 6 baris stack trace
+pertama. `AUREUS_TELEGRAM_MIN_INTERVAL` membatasi frekuensi (default 60 detik)
+agar error beruntun tidak membanjiri Telegram.
+
+> Catatan: error fatal PHP **sebelum** framework siap tidak tertangkap, tetap
+> hanya masuk ke log file / error log web server.
 
 ---
 
