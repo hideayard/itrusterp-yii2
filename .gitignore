@@ -48,3 +48,4 @@ tests/_support/_generated
 /docker/mysql/init/*.sql.gz
 # Sisa datadir bind-mount lama (data sekarang di named volume itrust-mysql_db_data)
 /docker/mysql/data/
+'payroll_

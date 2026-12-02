@@ -79,7 +79,8 @@ if [ "$DO_MIGRATE" = "1" ]; then
 
   for file in "${migrations[@]}"; do
     printf '  → %s\n' "$file"
-    # Urutan nama penting: payment-status, currency-idr, soft-delete, expenses, payroll
+    # Urutan abjad: currency-idr, expenses, payment-status, payroll, soft-delete.
+    # Semua idempoten dan tidak saling bergantung, jadi urutan ini aman.
     docker exec -i "$DB_CONTAINER" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' < "$file"
   done
 else

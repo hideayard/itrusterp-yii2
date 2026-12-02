@@ -280,6 +280,10 @@ Migrasi yang tersedia di `docker/mysql/`:
 | `migrate-expenses.sql` | tabel modul Expenses (`expenses_categories`, `expenses_expenses`) |
 | `migrate-payroll.sql` | tabel modul Payroll (komponen, gaji karyawan, slip gaji + rincian) |
 
+> Modul **Cashflow** dan dashboard Accounting **tidak punya migrasi** — keduanya hanya
+> membaca jurnal yang sudah ada (`accounts_account_moves` / `accounts_account_move_lines`
+> dengan akun `asset_cash`), jadi cukup rebuild kode tanpa menyentuh database.
+
 Skrip migrasi bersifat **idempoten** — aman dijalankan berulang. Untuk server Docker, semua
 migrasi di atas dijalankan sekaligus oleh `bash scripts/sync-update.sh` (lihat bagian 11).
 Yii membaca skema tabel per request (schema cache tidak diaktifkan), jadi migrasi tidak
