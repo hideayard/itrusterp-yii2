@@ -108,6 +108,10 @@ use app\models\ChatterFollower;
 use app\models\ChatterAttachment;
 use app\models\Expense;
 use app\models\ExpenseCategory;
+use app\models\SalaryComponent;
+use app\models\EmployeeSalary;
+use app\models\Payslip;
+use app\models\PayslipLine;
 use app\components\hooks\TranslatableHook;
 use app\components\hooks\DepartmentHook;
 
@@ -465,6 +469,64 @@ return [
         'sorts' => ['id', 'name', 'created_at'],
         'includes' => ['creator'],
         'soft' => false,
+    ],
+
+    // ======================= PAYROLL =======================
+    'salary-component' => [
+        'label' => 'Komponen gaji',
+        'pattern' => 'payroll/components',
+        'model' => SalaryComponent::class,
+        'permission' => 'payroll_component',
+        'exact' => ['id', 'type', 'computation', 'company_id', 'account_id', 'is_active'],
+        'partial' => ['name', 'code'],
+        'sorts' => ['id', 'name', 'sort', 'created_at'],
+        'includes' => ['account', 'company', 'creator'],
+        'soft' => true,
+    ],
+    'employee-salary' => [
+        'label' => 'Gaji karyawan',
+        'pattern' => 'payroll/salaries',
+        'model' => EmployeeSalary::class,
+        'permission' => 'payroll_salary',
+        'exact' => ['id', 'employee_id', 'company_id', 'currency_id', 'is_active', 'payment_frequency'],
+        'partial' => ['notes'],
+        'sorts' => ['id', 'base_salary', 'effective_date', 'created_at'],
+        'includes' => ['employee', 'company', 'currency', 'creator'],
+        'defaultIncludes' => ['employee'],
+        'soft' => true,
+    ],
+    'payslip' => [
+        'label' => 'Slip gaji',
+        'pattern' => 'payroll/payslips',
+        'model' => Payslip::class,
+        'controller' => 'v1/payroll',
+        'permission' => 'payroll_payslip',
+        'exact' => ['id', 'employee_id', 'company_id', 'currency_id', 'state'],
+        'partial' => ['reference', 'notes'],
+        'sorts' => ['id', 'reference', 'period_start', 'period_end', 'net_salary', 'state', 'created_at'],
+        'includes' => ['employee', 'company', 'currency', 'creator', 'confirmer', 'lines', 'lines.component', 'lines.account'],
+        'defaultIncludes' => ['employee'],
+        'soft' => true,
+        'extraRoutes' => [
+            ['verb' => 'POST', 'pattern' => 'generate', 'action' => 'generate'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/confirm', 'action' => 'confirm'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/pay', 'action' => 'pay'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/cancel', 'action' => 'cancel'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/draft', 'action' => 'draft'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/recompute', 'action' => 'recompute'],
+        ],
+    ],
+    'payslip-line' => [
+        'label' => 'Rincian slip gaji',
+        'pattern' => 'payroll/payslips/<payslip_id:\d+>/lines',
+        'model' => PayslipLine::class,
+        'auth' => 'parent',
+        'parentScope' => ['resource' => 'payslip', 'param' => 'payslip_id', 'fk' => 'payslip_id'],
+        'exact' => ['id', 'component_id', 'type'],
+        'partial' => ['name'],
+        'sorts' => ['id', 'sort', 'amount'],
+        'includes' => ['payslip', 'component', 'account'],
+        'soft' => true,
     ],
 
     // ======================= EXPENSES =======================

@@ -14,14 +14,24 @@ use app\components\CurrencyRateService;
  *   from         YYYY-MM-DD  awal periode (default: tgl 1, 11 bulan lalu)
  *   to           YYYY-MM-DD  akhir periode (default: hari ini)
  *   granularity  monthly|daily  pengelompokan deret waktu (default: monthly)
+ *   sources      payroll,expenses,po  sumber pengeluaran operasional yang dihitung
+ *                (default: ketiganya)
  *
  * Semua angka mengikuti rentang tanggal (kolom `accounts_account_moves.date`),
  * sehingga memilih periode tertentu benar-benar memfilter seluruh kartu.
+ *
+ * Selain angka akuntansi (yang berasal dari jurnal posted), dashboard juga
+ * merangkum pengeluaran operasional dari modul Payroll, Expenses, dan Purchase
+ * Order. Angka ini ditampilkan terpisah agar tidak dihitung dua kali dengan
+ * beban yang sudah diposting ke jurnal.
  */
 class AccountDashboardController extends ApiController
 {
     /** Batas titik pada mode harian agar grafik tetap terbaca. */
     private const MAX_DAILY_POINTS = 366;
+
+    /** Sumber pengeluaran operasional yang dikenal dashboard. */
+    private const SOURCES = ['payroll', 'expenses', 'po'];
 
     public function actionSummary()
     {
@@ -54,6 +64,9 @@ class AccountDashboardController extends ApiController
         $receivable = $this->outstanding('out_invoice', $from, $to);
         $payable = $this->outstanding('in_invoice', $from, $to);
 
+        $sources = $this->resolveSources((string) $request->get('sources', ''));
+        $operational = $this->operationalOutflow($from, $to, $granularity, $sources, $rates, $baseIdr);
+
         return [
             'data' => [
                 'range' => [
@@ -73,8 +86,118 @@ class AccountDashboardController extends ApiController
                 'payable_idr' => $rates->toIdr($payable, $baseIdr),
                 'incoming_idr' => round($incomingIdr, 2),
                 'outgoing_idr' => round($outgoingIdr, 2),
+                'sources' => $sources,
+                'operational' => $operational,
                 'recent_documents' => $this->recentDocuments($from, $to),
             ],
+        ];
+    }
+
+    /**
+     * Sumber pengeluaran yang diaktifkan. Kosong = semua aktif.
+     *
+     * @return array<string,bool>
+     */
+    private function resolveSources(string $raw): array
+    {
+        $raw = strtolower(trim($raw));
+        $picked = $raw === ''
+            ? self::SOURCES
+            : array_values(array_intersect(self::SOURCES, array_map('trim', explode(',', $raw))));
+
+        $out = [];
+        foreach (self::SOURCES as $source) {
+            $out[$source] = in_array($source, $picked, true);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Pengeluaran operasional dari Payroll, Expenses, dan PO pada rentang tanggal.
+     *
+     * - payroll : slip gaji berstatus `paid` (tanggal bayar)
+     * - expenses: pengeluaran berstatus `paid` (tanggal pengeluaran)
+     * - po      : purchase order yang sudah dikonfirmasi (`purchase`/`done`)
+     *
+     * Semua nominal dikonversi ke IDR.
+     */
+    private function operationalOutflow(
+        string $from,
+        string $to,
+        string $granularity,
+        array $sources,
+        CurrencyRateService $rates,
+        int $baseIdr,
+    ): array {
+        $bucketExpr = $granularity === 'daily'
+            ? "DATE_FORMAT(%s, '%%Y-%%m-%%d')"
+            : "DATE_FORMAT(%s, '%%Y-%%m')";
+
+        $perSource = [];
+        $seriesAcc = [];
+
+        foreach (self::SOURCES as $source) {
+            $perSource[$source] = ['count' => 0, 'total_idr' => 0.0];
+            if (empty($sources[$source])) {
+                continue;
+            }
+
+            [$table, $dateColumn, $amountColumn, $conditions] = match ($source) {
+                'payroll' => ['payroll_payslips', 'payment_date', 'net_salary', ['state' => 'paid']],
+                'expenses' => ['expenses_expenses', 'date', 'amount', ['state' => 'paid']],
+                'po' => ['purchases_orders', 'ordered_at', 'total_amount', []],
+            };
+
+            $query = (new Query())
+                ->from($table)
+                ->where($conditions)
+                ->andWhere(['deleted_at' => null])
+                ->andWhere(['between', $dateColumn, $from . ' 00:00:00', $to . ' 23:59:59']);
+
+            if ($source === 'po') {
+                $query->andWhere(['in', 'state', ['purchase', 'done']]);
+            }
+
+            $rows = $query->select([
+                'bucket' => sprintf($bucketExpr, $dateColumn),
+                'currency_id' => 'currency_id',
+                'amount' => "COALESCE(SUM({$amountColumn}), 0)",
+                'cnt' => 'COUNT(*)',
+            ])->groupBy(['bucket', 'currency_id'])->all();
+
+            foreach ($rows as $row) {
+                $currencyId = $row['currency_id'] !== null ? (int) $row['currency_id'] : $baseIdr;
+                $idr = $rates->toIdr((float) $row['amount'], $currencyId);
+
+                $perSource[$source]['count'] += (int) $row['cnt'];
+                $perSource[$source]['total_idr'] += $idr;
+
+                $bucket = (string) $row['bucket'];
+                $seriesAcc[$bucket][$source] = ($seriesAcc[$bucket][$source] ?? 0.0) + $idr;
+            }
+        }
+
+        $series = [];
+        foreach ($this->buckets($from, $to, $granularity) as $bucket) {
+            $row = ['bucket' => $bucket];
+            foreach (self::SOURCES as $source) {
+                $row[$source] = round($seriesAcc[$bucket][$source] ?? 0.0, 2);
+            }
+            $row['total'] = round($row['payroll'] + $row['expenses'] + $row['po'], 2);
+            $series[] = $row;
+        }
+
+        $total = 0.0;
+        foreach ($perSource as $item) {
+            $item['total_idr'] = round($item['total_idr'], 2);
+            $total += $item['total_idr'];
+        }
+
+        return [
+            'total_idr' => round($total, 2),
+            'by_source' => $perSource,
+            'series' => $series,
         ];
     }
 

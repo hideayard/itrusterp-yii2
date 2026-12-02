@@ -177,7 +177,7 @@ class Expense extends BaseModel
             'paid_at' => ['date'],
             'approved_at' => ['date'],
             'approved_by' => ['integer', 'exists:users'],
-            'amount' => ['required', 'number', 'min:0'],
+            'amount' => ['required', 'number', 'min_num:0'],
             'receipt_reference' => ['string', 'max:255'],
             'notes' => ['string'],
         ];
