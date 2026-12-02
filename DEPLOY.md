@@ -241,19 +241,41 @@ Contoh: kolom status pembayaran (`payment_status`) pada sales order & purchase o
 Bila kolom ini belum ada, API menjawab **`500 {"message":"Server Error."}`** saat menyimpan
 order, karena model mencoba menyimpan atribut yang tidak dikenal.
 
-**Docker** (container `itrust-db`, DB `erp`):
+**Docker (disarankan, sinkron semua migrasi penting sekaligus):**
 
 ```bash
 # dari root repo aureuserp-yii2
-docker exec -i itrust-db sh -c 'MYSQL_PWD=root_password mysql -uroot erp' \
-  < docker/mysql/migrate-payment-status.sql
+# Menjalankan migrate-soft-delete.sql + seed izin restore/force_delete (idempoten).
+bash scripts/sync-soft-delete.sh
 ```
+
+**Docker (jalankan satu migrasi SQL manual):**
+
+```bash
+# `root_password` = nilai MYSQL_ROOT_PASSWORD di docker/env/db.env — ganti bila beda.
+docker exec -i itrust-db sh -c 'MYSQL_PWD=root_password mysql -uroot erp' \
+  < docker/mysql/migrate-soft-delete.sql
+
+# setelah migrasi soft delete, seed izin restore/force_delete:
+docker exec itrust-api php scripts/seed-restore-permissions.php --yes
+```
+
+> Jangan menulis `MYSQL_PWD=<root_password>`: shell membaca `<` sebagai redirect
+> dan gagal dengan `sh: root_password: No such file or directory`. Isi nilai aslinya.
 
 **MySQL biasa** (VPS/cPanel):
 
 ```bash
-mysql -u <user> -p <database> < docker/mysql/migrate-payment-status.sql
+mysql -u NAMA_USER -p NAMA_DATABASE < docker/mysql/migrate-payment-status.sql
 ```
+
+Migrasi yang tersedia di `docker/mysql/`:
+
+| Berkas | Isi |
+|---|---|
+| `migrate-payment-status.sql` | kolom `payment_status` di sales & purchase order |
+| `migrate-currency-idr.sql` | kolom `*_idr` untuk nominal Rupiah |
+| `migrate-soft-delete.sql` | kolom `deleted_at` + index untuk soft delete semua tabel bisnis |
 
 Skrip migrasi bersifat **idempoten** — aman dijalankan berulang. Tidak perlu rebuild container
 API atau restart; Yii membaca skema tabel per request (schema cache tidak diaktifkan).

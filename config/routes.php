@@ -10,6 +10,8 @@ $rules = [
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1<slash:/>', 'route' => 'v1/meta/index', 'verb' => 'GET'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/system/resources', 'route' => 'v1/meta/resources', 'verb' => 'GET'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/system/stats', 'route' => 'v1/meta/stats', 'verb' => 'GET'],
+    ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/system/schema', 'route' => 'v1/meta/schema', 'verb' => 'GET'],
+    ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/system/table-columns', 'route' => 'v1/meta/table-columns', 'verb' => 'GET'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/accounting/dashboard', 'route' => 'v1/account-dashboard/summary', 'verb' => 'GET'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/login', 'route' => 'v1/auth/login', 'verb' => 'POST'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/logout', 'route' => 'v1/auth/logout', 'verb' => 'POST'],
@@ -37,10 +39,13 @@ foreach ($resources as $key => $cfg) {
     $add(['PUT', 'PATCH'], $base . '/<id:\d+>', 'update');
     $add(['DELETE'], $base . '/<id:\d+>', 'delete');
 
-    if (!empty($cfg['soft'])) {
-        $add(['POST'], $base . '/<id:\d+>/restore', 'restore');
-        $add(['DELETE'], $base . '/<id:\d+>/force', 'force-delete');
-    }
+    // Restore & force-delete didaftarkan untuk SEMUA resource. Ini perlu karena
+    // saat file ini dimuat, schema DB belum bisa dibaca (autoloader/alias belum
+    // siap) sehingga deteksi soft delete tidak dapat diandalkan. Action-nya
+    // sendiri yang memvalidasi: bila model tidak memakai soft delete, API
+    // mengembalikan pesan jelas (bukan 404 route).
+    $add(['POST'], $base . '/<id:\d+>/restore', 'restore');
+    $add(['DELETE'], $base . '/<id:\d+>/force', 'force-delete');
 
     foreach ($cfg['extraRoutes'] ?? [] as $extra) {
         $rules[] = [

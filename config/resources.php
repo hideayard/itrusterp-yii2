@@ -106,6 +106,8 @@ use app\models\TableViewFavorite;
 use app\models\ChatterMessage;
 use app\models\ChatterFollower;
 use app\models\ChatterAttachment;
+use app\models\Expense;
+use app\models\ExpenseCategory;
 use app\components\hooks\TranslatableHook;
 use app\components\hooks\DepartmentHook;
 
@@ -454,7 +456,7 @@ return [
         'soft' => false,
     ],
     'sale-tag' => [
-        'label' => 'Tag',
+        'label' => 'Sale tag',
         'pattern' => 'sales/tags',
         'model' => SalesTag::class,
         'permission' => 'sale_tag',
@@ -463,6 +465,40 @@ return [
         'sorts' => ['id', 'name', 'created_at'],
         'includes' => ['creator'],
         'soft' => false,
+    ],
+
+    // ======================= EXPENSES =======================
+    'expense-category' => [
+        'label' => 'Kategori pengeluaran',
+        'pattern' => 'expenses/categories',
+        'model' => ExpenseCategory::class,
+        'permission' => 'expense_category',
+        'exact' => ['id', 'company_id', 'account_id', 'is_active'],
+        'partial' => ['name', 'code'],
+        'sorts' => ['id', 'name', 'code', 'created_at'],
+        'includes' => ['account', 'company', 'creator'],
+        'soft' => true,
+    ],
+    'expense' => [
+        'label' => 'Pengeluaran',
+        'pattern' => 'expenses/expenses',
+        'model' => Expense::class,
+        'controller' => 'v1/expense',
+        'permission' => 'expense_expense',
+        'exact' => ['id', 'category_id', 'employee_id', 'company_id', 'currency_id', 'account_id', 'journal_id', 'state', 'payment_mode'],
+        'partial' => ['name', 'reference', 'receipt_reference'],
+        'sorts' => ['id', 'reference', 'name', 'date', 'amount', 'state', 'created_at'],
+        'includes' => ['category', 'employee', 'company', 'currency', 'account', 'journal', 'approver', 'creator'],
+        'defaultIncludes' => ['category', 'employee'],
+        'soft' => true,
+        'extraRoutes' => [
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/submit', 'action' => 'submit'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/approve', 'action' => 'approve'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/reject', 'action' => 'reject'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/pay', 'action' => 'pay'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/cancel', 'action' => 'cancel'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/draft', 'action' => 'draft'],
+        ],
     ],
 
     // ======================= PURCHASES =======================

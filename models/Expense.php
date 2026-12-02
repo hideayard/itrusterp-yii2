@@ -1,0 +1,185 @@
+<?php
+
+namespace app\models;
+
+use Yii;
+use app\components\BaseModel;
+use app\components\SequenceService;
+
+class Expense extends BaseModel
+{
+    public const STATE_DRAFT = 'draft';
+    public const STATE_SUBMITTED = 'submitted';
+    public const STATE_APPROVED = 'approved';
+    public const STATE_REJECTED = 'rejected';
+    public const STATE_PAID = 'paid';
+    public const STATE_CANCELLED = 'cancelled';
+
+    public const PAY_OWN = 'own_account';
+    public const PAY_COMPANY = 'company_account';
+
+    public static function tableName(): string
+    {
+        return 'expenses_expenses';
+    }
+
+    public static function isCompanyScoped(): bool
+    {
+        return true;
+    }
+
+    public static function isOwnershipScoped(): bool
+    {
+        return true;
+    }
+
+    public static function ownershipSources(): array
+    {
+        return ['creator_id', 'employee_id'];
+    }
+
+    public static function autoAssignCompany(): bool
+    {
+        return true;
+    }
+
+    public function beforeSave($insert)
+    {
+        if (!parent::beforeSave($insert)) {
+            return false;
+        }
+
+        $userId = Yii::$app->access?->currentUserId();
+        if ($insert) {
+            $this->creator_id ??= $userId;
+            $this->state ??= self::STATE_DRAFT;
+            $this->date ??= gmdate('Y-m-d');
+            $this->payment_mode ??= self::PAY_OWN;
+        }
+
+        // Default akun dari kategori bila kosong.
+        if (!$this->account_id && $this->category_id) {
+            $cat = ExpenseCategory::find()->withTrashed()->where(['id' => (int) $this->category_id])->one();
+            if ($cat && $cat->account_id) {
+                $this->account_id = (int) $cat->account_id;
+            }
+        }
+
+        if (!$this->reference) {
+            $companyId = $this->company_id !== null ? (int) $this->company_id : null;
+            $this->reference = SequenceService::next('expenses.expense', $companyId, [
+                'name' => 'Expense',
+                'prefix' => 'EXP/',
+                'padding' => 5,
+                'initial_from' => [
+                    'table' => 'expenses_expenses',
+                    'column' => 'reference',
+                    'pattern' => '/EXP\/(\d+)\s*$/',
+                ],
+            ]);
+        }
+
+        return true;
+    }
+
+    public function getCategory()
+    {
+        return $this->hasOne(ExpenseCategory::class, ['id' => 'category_id'])->withTrashed();
+    }
+
+    public function getEmployee()
+    {
+        return $this->hasOne(Employee::class, ['id' => 'employee_id']);
+    }
+
+    public function getCompany()
+    {
+        return $this->hasOne(Company::class, ['id' => 'company_id']);
+    }
+
+    public function getCurrency()
+    {
+        return $this->hasOne(Currency::class, ['id' => 'currency_id']);
+    }
+
+    public function getAccount()
+    {
+        return $this->hasOne(Account::class, ['id' => 'account_id']);
+    }
+
+    public function getJournal()
+    {
+        return $this->hasOne(Journal::class, ['id' => 'journal_id']);
+    }
+
+    public function getApprover()
+    {
+        return $this->hasOne(User::class, ['id' => 'approved_by']);
+    }
+
+    public function getCreator()
+    {
+        return $this->hasOne(User::class, ['id' => 'creator_id']);
+    }
+
+    public static function apiFields(): array
+    {
+        return [
+            'id', 'reference', 'name', 'description', 'category_id', 'employee_id',
+            'company_id', 'currency_id', 'account_id', 'journal_id', 'payment_mode',
+            'state', 'date', 'paid_at', 'approved_at', 'approved_by', 'amount',
+            'receipt_reference', 'notes', 'creator_id', 'created_at', 'updated_at', 'deleted_at',
+        ];
+    }
+
+    public static function apiCasts(): array
+    {
+        return [
+            'amount' => 'float',
+            'date' => 'iso',
+            'paid_at' => 'iso',
+            'approved_at' => 'iso',
+            'created_at' => 'iso',
+            'updated_at' => 'iso',
+            'deleted_at' => 'iso',
+        ];
+    }
+
+    public static function apiRelations(): array
+    {
+        return [
+            'category' => 'category',
+            'employee' => 'employee',
+            'company' => 'company',
+            'currency' => 'currency',
+            'account' => 'account',
+            'journal' => 'journal',
+            'approver' => 'approver',
+            'creator' => 'creator',
+        ];
+    }
+
+    public static function apiRules(): array
+    {
+        return [
+            'name' => ['required', 'string', 'max:255'],
+            'reference' => ['string', 'max:255'],
+            'description' => ['string'],
+            'category_id' => ['integer', 'exists:expenses_categories'],
+            'employee_id' => ['integer', 'exists:employees_employees'],
+            'company_id' => ['integer', 'exists:companies', 'company_allowed'],
+            'currency_id' => ['integer', 'exists:currencies'],
+            'account_id' => ['integer', 'exists:accounts_accounts'],
+            'journal_id' => ['integer', 'exists:accounts_journals'],
+            'payment_mode' => ['in:own_account,company_account'],
+            'state' => ['in:draft,submitted,approved,rejected,paid,cancelled'],
+            'date' => ['date'],
+            'paid_at' => ['date'],
+            'approved_at' => ['date'],
+            'approved_by' => ['integer', 'exists:users'],
+            'amount' => ['required', 'number', 'min:0'],
+            'receipt_reference' => ['string', 'max:255'],
+            'notes' => ['string'],
+        ];
+    }
+}

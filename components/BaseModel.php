@@ -38,7 +38,20 @@ abstract class BaseModel extends ActiveRecord
 
     public static function isSoftDelete(): bool
     {
-        return false;
+        // Otomatis: tabel yang punya kolom `deleted_at` memakai soft delete.
+        // Model boleh override (mis. mengembalikan false untuk menonaktifkan).
+        static $cache = [];
+
+        $table = static::tableName();
+        if (!array_key_exists($table, $cache)) {
+            try {
+                $cache[$table] = static::getTableSchema()->getColumn('deleted_at') !== null;
+            } catch (\Throwable $e) {
+                $cache[$table] = false;
+            }
+        }
+
+        return $cache[$table];
     }
 
     public static function isCompanyScoped(): bool
@@ -99,7 +112,13 @@ abstract class BaseModel extends ActiveRecord
     public function fields(): array
     {
         $fields = [];
-        foreach (static::apiFields() as $key) {
+        $apiFields = static::apiFields();
+        // Tampilkan deleted_at otomatis bila tabel/model soft-delete, agar UI
+        // (filter terhapus, tombol pulihkan) bisa mendeteksi status baris.
+        if (static::isSoftDelete() && !in_array('deleted_at', $apiFields, true) && $this->hasAttribute('deleted_at')) {
+            $apiFields[] = 'deleted_at';
+        }
+        foreach ($apiFields as $key) {
             $fields[$key] = function ($model) use ($key) {
                 return $model->castOutput($key, $model->getAttribute($key));
             };

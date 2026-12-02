@@ -126,9 +126,100 @@ class MetaController extends ApiController
         return ['data' => $data];
     }
 
+    /**
+     * Diagnostik perbandingan lokal vs server.
+     *
+     * GET /system/schema
+     *   → { commit, php, tables: {"sales_orders": "hash", ...} }
+     *
+     * Hash tabel dihitung dari daftar kolom + tipe, sehingga dua lingkungan
+     * bisa dibandingkan tanpa membocorkan data. Dipakai skrip
+     * `scripts/compare-deployment.php`.
+     */
+    public function actionSchema()
+    {
+        $db = Yii::$app->db;
+        $dbName = $db->createCommand('SELECT DATABASE()')->queryScalar();
+
+        $tables = (new \yii\db\Query())
+            ->select(['table_name' => 'TABLE_NAME'])
+            ->from('information_schema.TABLES')
+            ->where(['TABLE_SCHEMA' => $dbName])
+            ->andWhere(['TABLE_TYPE' => 'BASE TABLE'])
+            ->orderBy(['TABLE_NAME' => SORT_ASC])
+            ->column();
+
+        $out = [];
+        foreach ($tables as $table) {
+            $columns = (new \yii\db\Query())
+                ->select(['COLUMN_NAME', 'COLUMN_TYPE', 'IS_NULLABLE', 'COLUMN_DEFAULT', 'COLUMN_KEY'])
+                ->from('information_schema.COLUMNS')
+                ->where(['TABLE_SCHEMA' => $dbName, 'TABLE_NAME' => $table])
+                ->orderBy(['ORDINAL_POSITION' => SORT_ASC])
+                ->all();
+
+            $signature = '';
+            foreach ($columns as $c) {
+                $signature .= $c['COLUMN_NAME'] . '|' . $c['COLUMN_TYPE'] . '|' . $c['IS_NULLABLE'] . '|'
+                    . ($c['COLUMN_DEFAULT'] ?? 'NULL') . '|' . $c['COLUMN_KEY'] . "\n";
+            }
+
+            $out[$table] = substr(sha1($signature), 0, 16);
+        }
+
+        return [
+            'data' => [
+                'app' => (string) (\Yii::$app->id ?? 'app'),
+                'env' => defined('YII_ENV') ? YII_ENV : '?',
+                'php' => PHP_VERSION,
+                'database' => (string) $db->createCommand('SELECT DATABASE()')->queryScalar(),
+                'table_count' => count($out),
+                'tables' => $out,
+            ],
+        ];
+    }
+
+    /**
+     * Rincian kolom satu tabel (untuk melihat selisih setelah hash berbeda).
+     *
+     * GET /system/table-columns?table=sales_orders
+     */
+    public function actionTableColumns()
+    {
+        $db = Yii::$app->db;
+        $table = (string) Yii::$app->request->get('table', '');
+        if ($table === '') {
+            throw new \yii\web\BadRequestHttpException('Parameter table wajib diisi.');
+        }
+
+        $dbName = $db->createCommand('SELECT DATABASE()')->queryScalar();
+        $rows = (new \yii\db\Query())
+            ->select(['COLUMN_NAME', 'COLUMN_TYPE', 'IS_NULLABLE', 'COLUMN_DEFAULT', 'COLUMN_KEY'])
+            ->from('information_schema.COLUMNS')
+            ->where(['TABLE_SCHEMA' => $dbName, 'TABLE_NAME' => $table])
+            ->orderBy(['ORDINAL_POSITION' => SORT_ASC])
+            ->all();
+
+        if ($rows === []) {
+            throw new \yii\web\NotFoundHttpException('Table not found.');
+        }
+
+        $columns = array_map(static fn ($c) => [
+            'name' => $c['COLUMN_NAME'],
+            'type' => $c['COLUMN_TYPE'],
+            'nullable' => $c['IS_NULLABLE'] === 'YES',
+            'default' => $c['COLUMN_DEFAULT'],
+            'key' => $c['COLUMN_KEY'] ?: null,
+        ], $rows);
+
+        return ['data' => ['table' => $table, 'columns' => $columns]];
+    }
+
     public function actionResources()
     {
-        $registry = require Yii::getAlias('@app/config/resources.php');
+        // Pakai registry ternormalisasi: flag `soft` diambil dari deteksi model
+        // (ada tidaknya kolom `deleted_at`), bukan nilai mentah config.
+        $registry = \app\components\Resources::all();
         $rows = [];
 
         foreach ($registry as $key => $cfg) {
