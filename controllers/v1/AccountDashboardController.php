@@ -331,11 +331,18 @@ class AccountDashboardController extends ApiController
     private function recentDocuments(string $from, string $to): array
     {
         $rows = (new Query())
-            ->from('accounts_account_moves')
-            ->where(['in', 'move_type', ['out_invoice', 'in_invoice']])
-            ->andWhere(['between', 'date', $from, $to])
-            ->orderBy(['id' => SORT_DESC])
+            ->from(['m' => 'accounts_account_moves'])
+            ->leftJoin('partners_partners p', 'p.id = m.partner_id')
+            ->where(['in', 'm.move_type', ['out_invoice', 'in_invoice']])
+            ->andWhere(['between', 'm.date', $from, $to])
+            ->orderBy(['m.id' => SORT_DESC])
             ->limit(8)
+            ->select([
+                'm.id', 'm.name', 'm.move_type', 'm.state', 'm.payment_state', 'm.date',
+                'm.amount_total', 'm.amount_residual',
+                'partner_id' => 'm.partner_id',
+                'partner_name' => 'p.name',
+            ])
             ->all();
 
         return array_map(static fn ($row) => [
@@ -347,6 +354,8 @@ class AccountDashboardController extends ApiController
             'date' => $row['date'] !== null ? \app\components\BaseModel::toIso($row['date']) : null,
             'amount_total' => (float) $row['amount_total'],
             'amount_residual' => (float) $row['amount_residual'],
+            'partner_id' => $row['partner_id'] !== null ? (int) $row['partner_id'] : null,
+            'partner_name' => $row['partner_name'],
         ], $rows);
     }
 
