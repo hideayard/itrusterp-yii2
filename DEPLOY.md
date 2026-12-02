@@ -18,8 +18,9 @@ Daftar isi:
 8. [Menyambungkan ke frontend (Cloudflare Pages)](#8-menyambungkan-ke-frontend-cloudflare-pages)
 9. [Hardening & operasional](#9-hardening--operasional)
 10. [Deploy ulang (update versi)](#10-deploy-ulang-update-versi)
-11. [Troubleshooting](#11-troubleshooting)
-12. [Checklist akhir](#12-checklist-akhir)
+11. [Update di server Docker (Yii + database)](#11-update-di-server-docker-yii--database)
+12. [Troubleshooting](#12-troubleshooting)
+13. [Checklist akhir](#13-checklist-akhir)
 
 ---
 
@@ -276,9 +277,13 @@ Migrasi yang tersedia di `docker/mysql/`:
 | `migrate-payment-status.sql` | kolom `payment_status` di sales & purchase order |
 | `migrate-currency-idr.sql` | kolom `*_idr` untuk nominal Rupiah |
 | `migrate-soft-delete.sql` | kolom `deleted_at` + index untuk soft delete semua tabel bisnis |
+| `migrate-expenses.sql` | tabel modul Expenses (`expenses_categories`, `expenses_expenses`) |
+| `migrate-payroll.sql` | tabel modul Payroll (komponen, gaji karyawan, slip gaji + rincian) |
 
-Skrip migrasi bersifat **idempoten** — aman dijalankan berulang. Tidak perlu rebuild container
-API atau restart; Yii membaca skema tabel per request (schema cache tidak diaktifkan).
+Skrip migrasi bersifat **idempoten** — aman dijalankan berulang. Untuk server Docker, semua
+migrasi di atas dijalankan sekaligus oleh `bash scripts/sync-update.sh` (lihat bagian 11).
+Yii membaca skema tabel per request (schema cache tidak diaktifkan), jadi migrasi tidak
+memerlukan restart khusus.
 
 ---
 
@@ -454,9 +459,159 @@ sudo systemctl reload php8.2-fpm      # bila memakai OPcache
 Di shared hosting tanpa SSH: upload berkas yang berubah, jalankan `composer install` bila
 `composer.lock` berubah, lalu hapus isi `runtime/cache/` lewat File Manager.
 
+> Untuk server yang memakai **Docker** (setup sama seperti lokal), ikuti bagian
+> [11. Update di server Docker](#11-update-di-server-docker-yii--database) di bawah — satu
+> perintah `bash scripts/sync-update.sh` sudah menangani kode Yii sekaligus migrasi database.
+
 ---
 
-## 11. Troubleshooting
+## 11. Update di server Docker (Yii + database)
+
+Bagian ini untuk server yang menjalankan **setup Docker yang sama dengan lokal**:
+container `itrust-db` (MySQL) + `itrust-api` (PHP/Apache), dikelola `docker compose`.
+
+### 11.1 Satu perintah untuk semua
+
+Setelah kode baru masuk ke server (`git pull` / upload), jalankan dari root repo
+`aureuserp-yii2`:
+
+```bash
+bash scripts/sync-update.sh
+```
+
+Skrip itu berurutan:
+
+| Langkah | Yang dilakukan |
+|---|---|
+| 1 | Memastikan container `itrust-db` dan `itrust-api` hidup |
+| 2 | `docker compose up -d --build` → kode PHP Yii baru dipakai |
+| 3 | Menerapkan **semua** `docker/mysql/migrate-*.sql` (idempoten) |
+| 4 | Seed izin resource + izin `restore`/`force_delete` (idempoten) |
+| 5 | Membersihkan `runtime/cache` Yii |
+| 6 | Cek kesehatan API (`curl` ke `http://localhost:8888/`) |
+
+Pilihan lain:
+
+```bash
+bash scripts/sync-update.sh --no-build     # hanya migrasi + permission (kode tidak berubah)
+bash scripts/sync-update.sh --no-migrate   # hanya rebuild kode (tidak menyentuh DB)
+bash scripts/sync-update.sh --help
+```
+
+Kalau container atau API belum jalan sama sekali, siapkan dulu:
+
+```bash
+bash scripts/docker-up.sh --build
+```
+
+### 11.2 Kalau ingin manual (tanpa skrip)
+
+**a) Kode Yii berubah** (controller/model/config/halaman PHP):
+
+```bash
+git pull
+docker compose up -d --build          # wajib, agar image berisi kode baru
+docker exec itrust-api sh -c 'rm -rf runtime/cache/*'
+```
+
+**b) Skema database berubah** (migrasi baru di `docker/mysql/`):
+
+```bash
+git pull
+for f in docker/mysql/migrate-*.sql; do
+  echo "→ $f"
+  docker exec -i itrust-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' < "$f"
+done
+```
+
+Satu migrasi saja:
+
+```bash
+docker exec -i itrust-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' \
+  < docker/mysql/migrate-payroll.sql
+```
+
+> `MYSQL_ROOT_PASSWORD` dan `MYSQL_DATABASE` dibaca dari env container (isi
+> `docker/env/db.env`), jadi tidak perlu mengetik password. Jangan menulis
+> `MYSQL_PWD=<password>` — shell membacanya sebagai redirect.
+
+**c) Modul baru / izin baru** (mis. Expenses, Payroll):
+
+```bash
+docker exec itrust-api php scripts/seed-resource-permissions.php --yes
+docker exec itrust-api php scripts/seed-restore-permissions.php --yes
+```
+
+**d) Frontend Astro** (bila halaman berubah — server menyajikan `dist/`):
+
+```bash
+cd ../aureuserp-astro
+npm run build
+# hentikan proses lama, lalu:
+npm run start:dev          # atau start:prod di produksi
+```
+
+### 11.3 Verifikasi setelah update
+
+```bash
+# 1) API hidup
+curl -s http://localhost:8888/ | head -c 200
+
+# 2) jumlah tabel yang punya deleted_at (soft delete)
+docker exec -i itrust-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE" -e \
+  "SELECT COUNT(*) tabel_deleted_at FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND COLUMN_NAME=\"deleted_at\";"'
+
+# 3) tabel modul baru ada
+docker exec -i itrust-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE" -e \
+  "SHOW TABLES LIKE \"payroll%\"; SHOW TABLES LIKE \"expenses%\";"'
+
+# 4) izin modul baru terdaftar
+docker exec -i itrust-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE" -e \
+  "SELECT COUNT(*) izin FROM permissions WHERE name LIKE \"%payroll%\" OR name LIKE \"%expense%\";"'
+```
+
+Cek lewat API (token dari login):
+
+```bash
+TOKEN=$(curl -s http://localhost:8888/admin/api/v1/login \
+  -H 'Content-Type: application/json' \
+  -d '{"login":"admin","password":"admin123"}' | sed -E 's/.*"token":"([^"]+)".*/\1/')
+
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8888/admin/api/v1/payroll/payslips?per_page=1" | head -c 200
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8888/admin/api/v1/expenses/expenses?per_page=1" | head -c 200
+```
+
+### 11.4 Kalau ada yang gagal
+
+| Gejala | Solusi |
+|---|---|
+| `! Container 'itrust-db' tidak berjalan` | `bash scripts/docker-up.sh` |
+| `Unknown column ...` setelah update | Migrasi belum jalan → ulangi `bash scripts/sync-update.sh --no-build` |
+| Endpoint modul baru `404 Resource not found` | Controller tidak ikut ter-build, atau file di container 0 byte. Cek `docker exec itrust-api wc -l /var/www/html/controllers/v1/PayrollController.php`, lalu `docker compose up -d --build` |
+| `403 This action is unauthorized` | Izin belum di-seed → `docker exec itrust-api php scripts/seed-resource-permissions.php --yes` |
+| Halaman Astro masih tampilan lama | `npm run build` lalu restart `npm run start:dev` (server menyajikan `dist/`, bukan `src/`) |
+| API `500` tanpa pesan | `docker exec itrust-api tail -50 runtime/logs/app.log` |
+
+### 11.5 Rollback
+
+```bash
+# kode: kembali ke commit sebelumnya lalu rebuild
+git log --oneline -5
+git checkout <commit-lama>
+docker compose up -d --build
+
+# database (hati-hati: menimpa data): pulihkan dari dump
+docker exec -i itrust-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' < backup.sql
+```
+
+Migrasi di repo ini hanya **menambah** kolom/tabel (tidak menghapus), jadi menjalankan
+versi kode lama di atas skema baru umumnya tetap aman.
+
+---
+
+## 12. Troubleshooting
 
 | Gejala | Penyebab & solusi |
 |---|---|
@@ -483,7 +638,7 @@ Di shared hosting tanpa SSH: upload berkas yang berubah, jalankan `composer inst
 
 ---
 
-## 12. Checklist akhir
+## 13. Checklist akhir
 
 - [ ] PHP ≥ 8.2 + ekstensi wajib aktif (`php requirements.php` untuk memastikan)
 - [ ] Document root = `web/` dan `https://api.domainmu.com/.env` tidak dapat diakses
@@ -497,3 +652,4 @@ Di shared hosting tanpa SSH: upload berkas yang berubah, jalankan `composer inst
 - [ ] HTTPS aktif (certbot/Cloudflare) dan redirect 80 → 443
 - [ ] `AUREUS_API_URL` di Cloudflare Pages sudah menunjuk ke domain API
 - [ ] Backup DB terjadwal
+- [ ] (Docker) `bash scripts/sync-update.sh` dijalankan setelah setiap update dan berakhir tanpa error
