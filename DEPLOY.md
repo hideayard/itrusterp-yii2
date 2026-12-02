@@ -279,10 +279,19 @@ Migrasi yang tersedia di `docker/mysql/`:
 | `migrate-soft-delete.sql` | kolom `deleted_at` + index untuk soft delete semua tabel bisnis |
 | `migrate-expenses.sql` | tabel modul Expenses (`expenses_categories`, `expenses_expenses`) |
 | `migrate-payroll.sql` | tabel modul Payroll (komponen, gaji karyawan, slip gaji + rincian) |
+| `migrate-journal-soft-delete.sql` | kolom `deleted_at` pada tabel jurnal (`accounts_account_move_lines`, `accounts_account_moves`, `accounts_journals`) |
 
-> Modul **Cashflow** dan dashboard Accounting **tidak punya migrasi** — keduanya hanya
+> **Kalau `/accounting/cashflow` (atau dashboard Accounting) menjawab
+> `500 Server Error`** di server: kolom `deleted_at` pada tabel jurnal belum ada.
+> Jalankan `bash scripts/sync-update.sh --no-build` — migrasi
+> `migrate-journal-soft-delete.sql` akan menambahkannya. Kode Cashflow sendiri
+> sekarang sudah aman (filter `deleted_at` hanya dipakai bila kolomnya ada), jadi
+> 500 tidak akan terjadi lagi setelah API di-rebuild.
+
+> Modul **Cashflow** dan dashboard Accounting tidak punya tabel sendiri — keduanya
 > membaca jurnal yang sudah ada (`accounts_account_moves` / `accounts_account_move_lines`
-> dengan akun `asset_cash`), jadi cukup rebuild kode tanpa menyentuh database.
+> dengan akun `asset_cash`). Yang dibutuhkan hanya kolom `deleted_at` pada tabel jurnal,
+> dan itu dipastikan oleh `migrate-journal-soft-delete.sql`.
 
 Skrip migrasi bersifat **idempoten** — aman dijalankan berulang. Untuk server Docker, semua
 migrasi di atas dijalankan sekaligus oleh `bash scripts/sync-update.sh` (lihat bagian 11).
@@ -596,6 +605,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | Endpoint modul baru `404 Resource not found` | Controller tidak ikut ter-build, atau file di container 0 byte. Cek `docker exec itrust-api wc -l /var/www/html/controllers/v1/PayrollController.php`, lalu `docker compose up -d --build` |
 | `403 This action is unauthorized` | Izin belum di-seed → `docker exec itrust-api php scripts/seed-resource-permissions.php --yes` |
 | Halaman Astro masih tampilan lama | `npm run build` lalu restart `npm run start:dev` (server menyajikan `dist/`, bukan `src/`) |
+| `/accounting/cashflow` → `500 Server Error` | Kolom `deleted_at` tabel jurnal belum ada → `bash scripts/sync-update.sh --no-build`, lalu rebuild API |
 | API `500` tanpa pesan | `docker exec itrust-api tail -50 runtime/logs/app.log` |
 
 ### 11.5 Rollback

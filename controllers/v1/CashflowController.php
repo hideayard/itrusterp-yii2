@@ -100,11 +100,17 @@ class CashflowController extends ApiController
             ->select(['a.id', 'a.code', 'a.name', 'a.currency_id'])
             ->all();
 
-        $balances = (new Query())
+        $balancesQuery = (new Query())
             ->from(['l' => 'accounts_account_move_lines'])
             ->innerJoin('accounts_account_moves m', 'm.id = l.move_id')
-            ->where(['m.state' => 'posted', 'l.deleted_at' => null])
-            ->andWhere(['<=', 'l.date', $to])
+            ->where(['m.state' => 'posted'])
+            ->andWhere(['<=', 'l.date', $to]);
+
+        if ($this->hasColumn('accounts_account_move_lines', 'deleted_at')) {
+            $balancesQuery->andWhere(['l.deleted_at' => null]);
+        }
+
+        $balances = $balancesQuery
             ->select([
                 'account_id' => 'l.account_id',
                 'balance' => 'COALESCE(SUM(l.debit - l.credit), 0)',
@@ -246,13 +252,39 @@ class CashflowController extends ApiController
 
     /* ------------------------------------------------------------------ */
 
+    /**
+     * Kondisi dasar semua query cashflow.
+     *
+     * Filter `l.deleted_at` hanya ditambahkan bila kolomnya memang ada: kolom itu
+     * tidak dibuat oleh semua jalur instalasi, dan query yang menyentuhnya di
+     * instalasi tanpa kolom akan gagal "Unknown column 'deleted_at'".
+     */
     private function baseConditions(?int $accountId): array
     {
-        $conditions = ['m.state' => 'posted', 'a.account_type' => 'asset_cash', 'l.deleted_at' => null];
+        $conditions = ['m.state' => 'posted', 'a.account_type' => 'asset_cash'];
+
+        if ($this->hasColumn('accounts_account_move_lines', 'deleted_at')) {
+            $conditions['l.deleted_at'] = null;
+        }
         if ($accountId !== null) {
             $conditions['l.account_id'] = $accountId;
         }
         return $conditions;
+    }
+
+    /** Apakah tabel punya kolom tertentu (di-cache per request). */
+    private function hasColumn(string $table, string $column): bool
+    {
+        static $cache = [];
+        $key = $table . '.' . $column;
+        if (!array_key_exists($key, $cache)) {
+            try {
+                $cache[$key] = Yii::$app->db->getTableSchema($table, true)?->getColumn($column) !== null;
+            } catch (\Throwable $e) {
+                $cache[$key] = false;
+            }
+        }
+        return $cache[$key];
     }
 
     /** Saldo kas/bank sampai tanggal tertentu (inklusif bila `$inclusive`). */
