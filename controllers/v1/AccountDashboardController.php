@@ -64,7 +64,7 @@ class AccountDashboardController extends ApiController
         $receivable = $this->outstanding('out_invoice', $from, $to);
         $payable = $this->outstanding('in_invoice', $from, $to);
 
-        $sources = $this->resolveSources((string) $request->get('sources', ''));
+        $sources = $this->resolveSources($request->get('sources', null));
         $operational = $this->operationalOutflow($from, $to, $granularity, $sources, $rates, $baseIdr);
 
         return [
@@ -75,7 +75,7 @@ class AccountDashboardController extends ApiController
                     'granularity' => $granularity,
                     'days' => $days,
                 ],
-                'cashflow' => $this->cashflow($from, $to, $granularity),
+                'cashflow' => $this->cashflow($from, $to, $granularity, $operational['series']),
                 'income' => round($income, 2),
                 'expense' => round($expense, 2),
                 'income_idr' => $rates->toIdr($income, $baseIdr),
@@ -94,16 +94,34 @@ class AccountDashboardController extends ApiController
     }
 
     /**
-     * Sumber pengeluaran yang diaktifkan. Kosong = semua aktif.
+     * Sumber pengeluaran yang diaktifkan.
      *
+     * Menerima bentuk apa pun yang dikirim UI:
+     *   sources=payroll,expenses   (string koma)
+     *   sources[]=payroll&sources[]=expenses  (array — dipakai checkbox form)
+     *
+     * Absen/`null` = semua sumber aktif (default). String kosong, array kosong,
+     * atau `none` = TIDAK ada sumber aktif — ini yang membuat pengguna bisa
+     * benar-benar mematikan semua sumber (sebelumnya mustahil: kosong = semua).
+     *
+     * @param mixed $raw
      * @return array<string,bool>
      */
-    private function resolveSources(string $raw): array
+    private function resolveSources($raw): array
     {
-        $raw = strtolower(trim($raw));
-        $picked = $raw === ''
-            ? self::SOURCES
-            : array_values(array_intersect(self::SOURCES, array_map('trim', explode(',', $raw))));
+        if ($raw === null) {
+            $picked = self::SOURCES;
+        } else {
+            $values = is_array($raw) ? $raw : explode(',', (string) $raw);
+            $picked = [];
+            foreach ($values as $value) {
+                $value = strtolower(trim((string) $value));
+                if ($value !== '') {
+                    $picked[] = $value;
+                }
+            }
+            $picked = array_values(array_intersect(self::SOURCES, $picked));
+        }
 
         $out = [];
         foreach (self::SOURCES as $source) {
@@ -231,8 +249,13 @@ class AccountDashboardController extends ApiController
     /**
      * Arus kas dari akun kas/bank yang sudah diposting.
      * Deret selalu lengkap — periode tanpa transaksi diisi 0.
+     *
+     * `operational_outflow` = total pengeluaran operasional (payroll + expenses +
+     * PO sesuai sumber yang dipilih) pada bucket yang sama. Ditampilkan terpisah
+     * dari `outflow` (jurnal kas) supaya tidak tercampur / terhitung dua kali;
+     * UI memakai keduanya di grafik "Uang masuk vs keluar".
      */
-    private function cashflow(string $from, string $to, string $granularity): array
+    private function cashflow(string $from, string $to, string $granularity, array $operationalSeries = []): array
     {
         $bucketExpr = $granularity === 'daily'
             ? "DATE_FORMAT(m.date, '%Y-%m-%d')"
@@ -259,6 +282,11 @@ class AccountDashboardController extends ApiController
             $outflow[(string) $r['bucket']] = (float) $r['outflow'];
         }
 
+        $operational = [];
+        foreach ($operationalSeries as $row) {
+            $operational[(string) $row['bucket']] = (float) ($row['total'] ?? 0);
+        }
+
         $out = [];
         foreach ($this->buckets($from, $to, $granularity) as $bucket) {
             $out[] = [
@@ -266,6 +294,7 @@ class AccountDashboardController extends ApiController
                 'month' => $bucket,
                 'inflow' => $inflow[$bucket] ?? 0.0,
                 'outflow' => $outflow[$bucket] ?? 0.0,
+                'operational_outflow' => $operational[$bucket] ?? 0.0,
             ];
         }
 

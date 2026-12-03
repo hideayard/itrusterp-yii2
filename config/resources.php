@@ -638,6 +638,8 @@ return [
         'permission' => 'inventory_warehouse',
         'exact' => ['id', 'company_id'],
         'partial' => ['name', 'code'],
+        // Satu kotak cari untuk nama ATAU kode gudang.
+        'orPartial' => ['q' => ['name', 'code']],
         'sorts' => ['id', 'name', 'code', 'created_at'],
         'includes' => ['company', 'partnerAddress', 'creator', 'locations'],
         'soft' => true,
@@ -649,6 +651,8 @@ return [
         'permission' => 'inventory_location',
         'exact' => ['id', 'type', 'parent_id', 'warehouse_id', 'company_id'],
         'partial' => ['name', 'full_name', 'barcode'],
+        // Satu kotak cari untuk nama / nama lengkap / barcode lokasi.
+        'orPartial' => ['q' => ['name', 'full_name', 'barcode']],
         'sorts' => ['id', 'name', 'type', 'created_at'],
         'includes' => ['parent', 'children', 'warehouse', 'storageCategory', 'company', 'creator'],
         'soft' => true,
@@ -729,6 +733,22 @@ return [
         'abilityOverrides' => ['view' => 'viewAny', 'update' => 'create'],
         'exact' => ['id', 'product_id', 'location_id', 'lot_id', 'package_id', 'partner_id'],
         'partial' => [],
+        // `filter[q]` mencari nama/referensi/barcode produk ATAU nama/barcode
+        // lokasi — kolom itu ada di tabel relasi, jadi diselesaikan lewat subquery.
+        'relationFilters' => [
+            'q' => [
+                [
+                    'table' => 'products_products',
+                    'columns' => ['name', 'reference', 'barcode'],
+                    'on' => ['id' => 'product_id'],
+                ],
+                [
+                    'table' => 'inventories_locations',
+                    'columns' => ['name', 'full_name', 'barcode'],
+                    'on' => ['id' => 'location_id'],
+                ],
+            ],
+        ],
         'sorts' => ['id', 'quantity', 'reserved_quantity', 'created_at'],
         'includes' => ['product', 'location', 'storageCategory', 'lot', 'package', 'partner', 'user', 'company', 'creator'],
         'soft' => false,

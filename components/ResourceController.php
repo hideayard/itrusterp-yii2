@@ -376,6 +376,44 @@ class ResourceController extends ApiController
                     $query->andWhere(['like', $col, (string) $filters[$col]]);
                 }
             }
+            // Satu kotak cari untuk beberapa kolom tabel utama (OR). Contoh:
+            // warehouse mencari di `name` ATAU `code` dengan satu `filter[q]`.
+            foreach ($cfg['orPartial'] ?? [] as $key => $columns) {
+                if (empty($filters[$key])) {
+                    continue;
+                }
+                $like = ['or'];
+                foreach ((array) $columns as $col) {
+                    $like[] = ['like', $col, (string) $filters[$key]];
+                }
+                $query->andWhere($like);
+            }
+            // Filter kolom milik relasi (mis. mencari nama produk pada resource
+            // quantity yang tidak punya kolom nama). Nilai spec boleh satu atau
+            // daftar spec — daftar berarti OR (cocok di produk ATAU lokasi B).
+            // Pakai subquery EXISTS, bukan join, supaya count()/paginasi tidak berubah.
+            foreach ($cfg['relationFilters'] ?? [] as $key => $spec) {
+                if (empty($filters[$key])) {
+                    continue;
+                }
+                $specs = array_is_list($spec) ? $spec : [$spec];
+                $exists = ['or'];
+                foreach ($specs as $one) {
+                    $like = ['or'];
+                    foreach ((array) $one['columns'] as $column) {
+                        $like[] = ['like', 'r.' . $column, (string) $filters[$key]];
+                    }
+                    $sub = (new Query())->from(['r' => $one['table']])->where($like);
+                    foreach ((array) ($one['on'] ?? []) as $remote => $local) {
+                        $sub->andWhere("r.{$remote} = " . $cfg['model']::tableName() . ".{$local}");
+                    }
+                    foreach ((array) ($one['where'] ?? []) as $col => $val) {
+                        $sub->andWhere(['r.' . $col => $val]);
+                    }
+                    $exists[] = ['exists', $sub->select(new \yii\db\Expression('1'))];
+                }
+                $query->andWhere(count($exists) === 2 ? $exists[1] : $exists);
+            }
             if (!empty($cfg['soft']) && isset($filters['trashed'])) {
                 if ($filters['trashed'] === 'with') {
                     $query->withTrashed();
