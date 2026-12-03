@@ -67,6 +67,12 @@ class CashflowController extends ApiController
         $inflow = (float) ($totals['inflow'] ?? 0);
         $outflow = (float) ($totals['outflow'] ?? 0);
 
+        // Pengeluaran operasional (payroll / expenses / PO yang sudah dibayar atau
+        // terkonfirmasi) pada periode ini. Dipakai untuk "Saldo operasional":
+        // saldo kas awal + arus kas bersih − operasional.
+        [$operational, $operationalBySource] = $this->operationalOutflow($from, $to);
+        $operationalBalance = $opening + ($inflow - $outflow) - $operational;
+
         return [
             'data' => [
                 'range' => [
@@ -80,12 +86,68 @@ class CashflowController extends ApiController
                 'inflow' => round($inflow, 2),
                 'outflow' => round($outflow, 2),
                 'net' => round($inflow - $outflow, 2),
+                'operational_outflow' => round($operational, 2),
+                'operational_by_source' => $operationalBySource,
+                'operational_balance' => round($operationalBalance, 2),
+                'final_balance' => round($closing, 2),
                 'entries' => (int) ($totals['entries'] ?? 0),
                 'series' => $this->series($from, $to, $granularity, $accountId),
                 'by_account' => $this->byAccount($from, $to, $accountId),
                 'by_journal' => $this->byJournal($from, $to, $accountId),
             ],
         ];
+    }
+
+    /**
+     * Total pengeluaran operasional pada rentang tanggal, dalam IDR.
+     *
+     * Sumber & status sengaja sama dengan dashboard akuntansi agar angka antar
+     * halaman konsisten: payroll `paid`, expenses `paid`, PO `purchase`/`done`.
+     *
+     * @return array{0:float,1:array<string,float>} [total, per sumber]
+     */
+    private function operationalOutflow(string $from, string $to): array
+    {
+        $sources = [
+            'payroll' => ['payroll_payslips', 'payment_date', 'net_salary', ['state' => 'paid']],
+            'expenses' => ['expenses_expenses', 'date', 'amount', ['state' => 'paid']],
+            'po' => ['purchases_orders', 'ordered_at', 'total_amount', []],
+        ];
+
+        $bySource = [];
+        $total = 0.0;
+
+        foreach ($sources as $key => [$table, $dateColumn, $amountColumn, $conditions]) {
+            $bySource[$key] = 0.0;
+            if (!$this->hasTable($table)) {
+                continue;
+            }
+            $query = (new Query())
+                ->from($table)
+                ->where($conditions)
+                ->andWhere(['between', $dateColumn, $from . ' 00:00:00', $to . ' 23:59:59']);
+            if ($this->hasColumn($table, 'deleted_at')) {
+                $query->andWhere(['deleted_at' => null]);
+            }
+            if ($key === 'po') {
+                $query->andWhere(['in', 'state', ['purchase', 'done']]);
+            }
+            $amount = (float) $query->sum($amountColumn);
+            $bySource[$key] = round($amount, 2);
+            $total += $amount;
+        }
+
+        return [round($total, 2), $bySource];
+    }
+
+    /** Cek tabel ada (dipakai agar modul opsional tidak memecahkan halaman). */
+    private function hasTable(string $table): bool
+    {
+        try {
+            return Yii::$app->db->getTableSchema($table, true) !== null;
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /** Daftar akun kas/bank + saldo berjalan sampai `to`. */

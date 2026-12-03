@@ -108,6 +108,8 @@ use app\models\ChatterFollower;
 use app\models\ChatterAttachment;
 use app\models\Expense;
 use app\models\ExpenseCategory;
+use app\models\Asset;
+use app\models\AssetCategory;
 use app\models\SalaryComponent;
 use app\models\EmployeeSalary;
 use app\models\Payslip;
@@ -561,6 +563,33 @@ return [
             ['verb' => 'POST', 'pattern' => '<id:\d+>/cancel', 'action' => 'cancel'],
             ['verb' => 'POST', 'pattern' => '<id:\d+>/draft', 'action' => 'draft'],
         ],
+    ],
+
+    // ======================= ASSETS =======================
+    'asset-category' => [
+        'label' => 'Kategori aset',
+        'pattern' => 'assets/categories',
+        'model' => AssetCategory::class,
+        'permission' => 'asset_category',
+        'exact' => ['id', 'company_id', 'account_asset_id', 'account_depreciation_id', 'mobility', 'is_active'],
+        'partial' => ['name', 'code'],
+        'orPartial' => ['q' => ['name', 'code']],
+        'sorts' => ['id', 'name', 'code', 'mobility', 'created_at'],
+        'includes' => ['assets', 'account_asset', 'account_depreciation', 'company', 'creator'],
+        'soft' => true,
+    ],
+    'asset' => [
+        'label' => 'Aset',
+        'pattern' => 'assets/assets',
+        'model' => Asset::class,
+        'permission' => 'asset_asset',
+        'exact' => ['id', 'category_id', 'partner_id', 'company_id', 'currency_id', 'state'],
+        'partial' => ['name', 'code', 'serial_number', 'location'],
+        'orPartial' => ['q' => ['name', 'code', 'serial_number']],
+        'sorts' => ['id', 'name', 'code', 'acquisition_date', 'acquisition_cost', 'state', 'created_at'],
+        'includes' => ['category', 'partner', 'company', 'currency', 'creator'],
+        'defaultIncludes' => ['category'],
+        'soft' => true,
     ],
 
     // ======================= PURCHASES =======================

@@ -16,6 +16,7 @@ $rules = [
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/accounting/cashflow', 'route' => 'v1/cashflow/summary', 'verb' => 'GET'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/accounting/cashflow/accounts', 'route' => 'v1/cashflow/accounts', 'verb' => 'GET'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/accounting/cashflow/entries', 'route' => 'v1/cashflow/entries', 'verb' => 'GET'],
+    ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/accounting/opening-balance', 'route' => 'v1/opening-balance/create', 'verb' => 'POST'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/login', 'route' => 'v1/auth/login', 'verb' => 'POST'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/logout', 'route' => 'v1/auth/logout', 'verb' => 'POST'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/<path:.*>', 'route' => 'v1/error/options', 'verb' => 'OPTIONS'],

@@ -279,6 +279,7 @@ Migrasi yang tersedia di `docker/mysql/`:
 | `migrate-soft-delete.sql` | kolom `deleted_at` + index untuk soft delete semua tabel bisnis |
 | `migrate-expenses.sql` | tabel modul Expenses (`expenses_categories`, `expenses_expenses`) |
 | `migrate-payroll.sql` | tabel modul Payroll (komponen, gaji karyawan, slip gaji + rincian) |
+| `migrate-assets.sql` | tabel modul Aset (`assets_categories`, `assets_assets`) + seed kategori bergerak/tidak bergerak |
 | `migrate-journal-soft-delete.sql` | kolom `deleted_at` pada tabel jurnal (`accounts_account_move_lines`, `accounts_account_moves`, `accounts_journals`) |
 
 > **Kalau `/accounting/cashflow` (atau dashboard Accounting) menjawab

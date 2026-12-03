@@ -67,6 +67,9 @@ class AccountDashboardController extends ApiController
         $sources = $this->resolveSources($request->get('sources', null));
         $operational = $this->operationalOutflow($from, $to, $granularity, $sources, $rates, $baseIdr);
 
+        // Saldo perusahaan = total aset − total kewajiban (posisi s/d akhir periode).
+        $companyBalance = $this->balanceSheet($to);
+
         return [
             'data' => [
                 'range' => [
@@ -88,6 +91,7 @@ class AccountDashboardController extends ApiController
                 'outgoing_idr' => round($outgoingIdr, 2),
                 'sources' => $sources,
                 'operational' => $operational,
+                'company_balance' => $companyBalance,
                 'recent_documents' => $this->recentDocuments($from, $to),
             ],
         ];
@@ -299,6 +303,84 @@ class AccountDashboardController extends ApiController
         }
 
         return $out;
+    }
+
+    /**
+     * Posisi neraca s/d tanggal `to` (jurnal posted).
+     *
+     * Aset dan kewajiban memakai tanda berbeda: saldo aset = debit − credit,
+     * kewajiban = credit − debit. Saldo perusahaan = aset − kewajiban.
+     *
+     * @return array<string,mixed>
+     */
+    private function balanceSheet(string $to): array
+    {
+        $rows = (new Query())
+            ->from(['l' => 'accounts_account_move_lines'])
+            ->innerJoin('accounts_accounts a', 'a.id = l.account_id')
+            ->innerJoin('accounts_account_moves m', 'm.id = l.move_id')
+            ->where(['m.state' => 'posted'])
+            ->andWhere(['<=', 'm.date', $to])
+            ->andWhere(['like', 'a.account_type', 'asset%'])
+            ->select([
+                'account_type' => 'a.account_type',
+                'debit' => 'COALESCE(SUM(l.debit), 0)',
+                'credit' => 'COALESCE(SUM(l.credit), 0)',
+            ])
+            ->groupBy(['a.account_type'])
+            ->all();
+
+        // Kewajiban & ekuitas dipisah karena query `asset%` hanya mengambil aset.
+        $other = (new Query())
+            ->from(['l' => 'accounts_account_move_lines'])
+            ->innerJoin('accounts_accounts a', 'a.id = l.account_id')
+            ->innerJoin('accounts_account_moves m', 'm.id = l.move_id')
+            ->where(['m.state' => 'posted'])
+            ->andWhere(['<=', 'm.date', $to])
+            ->andWhere(['or', ['like', 'a.account_type', 'liability%'], ['like', 'a.account_type', 'equity%']])
+            ->select([
+                'account_type' => 'a.account_type',
+                'debit' => 'COALESCE(SUM(l.debit), 0)',
+                'credit' => 'COALESCE(SUM(l.credit), 0)',
+            ])
+            ->groupBy(['a.account_type'])
+            ->all();
+
+        $byType = [];
+        $assets = 0.0;
+        foreach ($rows as $row) {
+            $net = (float) $row['debit'] - (float) $row['credit'];
+            $byType[(string) $row['account_type']] = round($net, 2);
+            $assets += $net;
+        }
+
+        $liabilities = 0.0;
+        $equity = 0.0;
+        foreach ($other as $row) {
+            $net = (float) $row['credit'] - (float) $row['debit'];
+            $type = (string) $row['account_type'];
+            $byType[$type] = round($net, 2);
+            if (str_starts_with($type, 'liability')) {
+                $liabilities += $net;
+            } else {
+                $equity += $net;
+            }
+        }
+
+        $cash = 0.0;
+        foreach (['asset_cash', 'asset_current'] as $type) {
+            $cash += $byType[$type] ?? 0.0;
+        }
+
+        return [
+            'as_of' => $to,
+            'assets' => round($assets, 2),
+            'liabilities' => round($liabilities, 2),
+            'equity' => round($equity, 2),
+            'net_worth' => round($assets - $liabilities, 2),
+            'cash' => round($cash, 2),
+            'by_type' => $byType,
+        ];
     }
 
     /** @return string[] bucket berurutan (YYYY-MM atau YYYY-MM-DD). */
