@@ -43,6 +43,7 @@ class ExpenseController extends ResourceController
     public function actionApprove($id)
     {
         return $this->transition($id, [Expense::STATE_SUBMITTED], Expense::STATE_APPROVED, 'Pengeluaran disetujui.', function (Expense $m) {
+            $this->ensureFundColumns($m);
             $m->approved_at = gmdate('Y-m-d H:i:s');
             $m->approved_by = Yii::$app->access?->currentUserId();
 
@@ -89,6 +90,7 @@ class ExpenseController extends ResourceController
         }
 
         $body = $this->jsonBody();
+        $this->ensureFundColumns($model);
         $committed = (float) $model->fund_committed_amount;
         $planned = (float) $model->amount;
         $requestId = $model->fund_request_id !== null ? (int) $model->fund_request_id : null;
@@ -147,6 +149,7 @@ class ExpenseController extends ResourceController
     /** Kembalikan dana yang masih dicadangkan (hanya sekali). */
     private function releaseFunds(Expense $m, string $description = 'Pengeluaran dibatalkan — dana dikembalikan'): void
     {
+        $this->ensureFundColumns($m);
         $committed = (float) $m->fund_committed_amount;
         if ($committed > 0 && !in_array((string) $m->state, [Expense::STATE_PAID], true)) {
             (new FundService())->releaseExpense($committed, [
@@ -163,6 +166,23 @@ class ExpenseController extends ResourceController
         }
         $m->fund_committed_amount = 0;
         $m->returned_amount = 0;
+    }
+
+    /**
+     * Pastikan kolom perencanaan/realisasi ada sebelum menulis ke model.
+     *
+     * Bila migrasi `migrate-expense-planning.sql` belum dijalankan di server,
+     * `$m->fund_committed_amount` akan melempar UnknownPropertyException →
+     * API menjawab 500 tanpa pesan. Di sini kita balas 422 dengan instruksi
+     * yang bisa langsung ditindaklanjuti, alih-alih error mentah.
+     */
+    private function ensureFundColumns(Expense $m): void
+    {
+        foreach (['actual_amount', 'fund_committed_amount', 'returned_amount', 'fund_request_id', 'settled_at'] as $column) {
+            if (!$m->hasAttribute($column)) {
+                throw new ValidationException([], 'Migrasi belum dijalankan: kolom pengeluaran (perencanaan/realisasi) belum ada di server. Jalankan: bash scripts/sync-update.sh --no-build lalu rebuild API (docker compose up -d --build).');
+            }
+        }
     }
 
     private function transition(int|string $id, array $from, string $to, string $message, ?callable $beforeSave = null): array

@@ -154,7 +154,10 @@ class Expense extends BaseModel
     public static function apiComputed(): array
     {
         return [
-            'variance' => fn ($m) => round((float) $m->amount - (float) $m->actual_amount, 2),
+            // getAttribute() (bukan `->actual_amount`) agar tidak melempar
+            // UnknownPropertyException bila migrasi kolom belum dijalankan di
+            // server — halaman tetap tampil (nilai 0) alih-alih 500 total.
+            'variance' => fn ($m) => round((float) $m->getAttribute('amount') - (float) $m->getAttribute('actual_amount'), 2),
         ];
     }
 

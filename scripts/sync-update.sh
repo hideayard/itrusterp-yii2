@@ -32,6 +32,20 @@ DB_CONTAINER="${DB_CONTAINER:-itrust-db}"
 API_CONTAINER="${API_CONTAINER:-itrust-api}"
 API_URL="${API_URL:-http://localhost:8888/}"
 
+# `php` di HOST sering tidak terpasang (server hanya punya PHP di container).
+# Semua skrip PHP di bawah dijalankan lewat container API, jadi jangan memakai
+# `php` host sama sekali.
+php_api() {
+  docker exec "$API_CONTAINER" php "$@"
+}
+
+# Kredensial & nama database dibaca dari env container MySQL (docker/env/db.env),
+# supaya tidak perlu mengetik password di sini.
+db_sql() {
+  docker exec -i "$DB_CONTAINER" sh -c \
+    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"'
+}
+
 DO_BUILD=1
 DO_MIGRATE=1
 for arg in "$@"; do
@@ -79,11 +93,11 @@ if [ "$DO_MIGRATE" = "1" ]; then
 
   for file in "${migrations[@]}"; do
     printf '  → %s\n' "$file"
-    # Urutan abjad otomatis (assets, currency-idr, expenses, journal-soft-delete,
-    # payment-status, payroll, soft-delete). Semua idempoten & tidak saling
-    # bergantung — migrasi yang membuat tabel baru sudah membawa kolom lengkapnya
-    # (termasuk deleted_at), jadi tidak perlu urutan khusus.
-    docker exec -i "$DB_CONTAINER" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' < "$file"
+    # Urutan abjad otomatis (assets, currency-idr, expense-planning, expenses,
+    # funds, journal-soft-delete, payment-status, payroll, soft-delete). Semua
+    # idempoten; migrate-expense-planning.sql melewati diri sendiri bila tabel
+    # expenses_expenses belum ada, jadi urutan ini aman.
+    db_sql < "$file"
   done
 else
   step "[3/6] Migrasi dilewati (--no-migrate)"
@@ -92,8 +106,8 @@ fi
 # --------------------------------------------------------------- 4) permission
 if [ "$DO_MIGRATE" = "1" ]; then
   step "[4/6] Seed izin resource + restore/force_delete"
-  docker exec "$API_CONTAINER" php scripts/seed-resource-permissions.php --yes
-  docker exec "$API_CONTAINER" php scripts/seed-restore-permissions.php --yes
+  php_api scripts/seed-resource-permissions.php --yes
+  php_api scripts/seed-restore-permissions.php --yes
 else
   step "[4/6] Seed izin dilewati (--no-migrate)"
 fi
