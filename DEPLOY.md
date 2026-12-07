@@ -280,7 +280,17 @@ Migrasi yang tersedia di `docker/mysql/`:
 | `migrate-expenses.sql` | tabel modul Expenses (`expenses_categories`, `expenses_expenses`) |
 | `migrate-payroll.sql` | tabel modul Payroll (komponen, gaji karyawan, slip gaji + rincian) |
 | `migrate-assets.sql` | tabel modul Aset (`assets_categories`, `assets_assets`) + seed kategori bergerak/tidak bergerak |
+| `migrate-funds.sql` | tabel modul Dana (`funds_accounts`, `funds_transactions`, `funds_requests`) + seed dana accounting/kas |
+| `migrate-expense-planning.sql` | kolom perencanaan/realisasi di `expenses_expenses` (`actual_amount`, `fund_committed_amount`, `returned_amount`, `fund_request_id`, `settled_at`) |
 | `migrate-journal-soft-delete.sql` | kolom `deleted_at` pada tabel jurnal (`accounts_account_move_lines`, `accounts_account_moves`, `accounts_journals`) |
+
+> **Kalau `/expenses` di frontend menjawab `500 Server Error`** di server: kolom
+> perencanaan/realisasi (`actual_amount`, `fund_committed_amount`, `returned_amount`,
+> `fund_request_id`, `settled_at`) belum ada. Jalankan
+> `bash scripts/sync-update.sh --no-build` — migrasi `migrate-expense-planning.sql`
+> akan menambahkannya (aman diulang). Pastikan juga `migrate-expenses.sql` dan
+> `migrate-funds.sql` sudah diterapkan, lalu rebuild API dengan
+> `docker compose up -d --build` agar kode PHP baru dipakai.
 
 > **Kalau `/accounting/cashflow` (atau dashboard Accounting) menjawab
 > `500 Server Error`** di server: kolom `deleted_at` pada tabel jurnal belum ada.
@@ -582,6 +592,10 @@ docker exec -i itrust-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$
 # 4) izin modul baru terdaftar
 docker exec -i itrust-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE" -e \
   "SELECT COUNT(*) izin FROM permissions WHERE name LIKE \"%payroll%\" OR name LIKE \"%expense%\";"'
+
+# 5) kolom perencanaan/realisasi expenses sudah ada (harus muncul 5 baris)
+docker exec -i itrust-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE" -e \
+  "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=\"expenses_expenses\" AND COLUMN_NAME IN (\"actual_amount\",\"fund_committed_amount\",\"returned_amount\",\"fund_request_id\",\"settled_at\");"'
 ```
 
 Cek lewat API (token dari login):
@@ -607,6 +621,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | `403 This action is unauthorized` | Izin belum di-seed → `docker exec itrust-api php scripts/seed-resource-permissions.php --yes` |
 | Halaman Astro masih tampilan lama | `npm run build` lalu restart `npm run start:dev` (server menyajikan `dist/`, bukan `src/`) |
 | `/accounting/cashflow` → `500 Server Error` | Kolom `deleted_at` tabel jurnal belum ada → `bash scripts/sync-update.sh --no-build`, lalu rebuild API |
+| `/expenses` → `500 Server Error` (lokal normal) | Kolom perencanaan/realisasi belum ada di server → `bash scripts/sync-update.sh` (jalankan migrasi + rebuild) |
 | API `500` tanpa pesan | `docker exec itrust-api tail -50 runtime/logs/app.log` |
 
 ### 11.5 Rollback
