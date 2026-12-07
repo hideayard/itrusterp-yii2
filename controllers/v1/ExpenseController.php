@@ -6,10 +6,23 @@ use Yii;
 use yii\web\BadRequestHttpException;
 use app\components\ResourceController;
 use app\components\ValidationException;
+use app\components\FundService;
 use app\models\Expense;
 
+/**
+ * Pengeluaran dengan perencanaan (amount) dan realisasi (actual_amount).
+ *
+ * Alur dana:
+ *  - approve : cadangkan dana accounting sebesar PERENCANAAN. Bila kurang,
+ *              sisa menjadi permintaan dana kas (butuh approval terpisah).
+ *  - pay     : isi realisasi (default = perencanaan). Selisih perencanaan −
+ *              realisasi dikembalikan ke dana accounting.
+ *  - reject / cancel / draft : kembalikan dana yang sudah dicadangkan.
+ */
 class ExpenseController extends ResourceController
 {
+    private const FUND_STATES = [Expense::STATE_APPROVED, Expense::STATE_PAID];
+
     protected function verbs(): array
     {
         return array_merge(parent::verbs(), [
@@ -32,27 +45,94 @@ class ExpenseController extends ResourceController
         return $this->transition($id, [Expense::STATE_SUBMITTED], Expense::STATE_APPROVED, 'Pengeluaran disetujui.', function (Expense $m) {
             $m->approved_at = gmdate('Y-m-d H:i:s');
             $m->approved_by = Yii::$app->access?->currentUserId();
+
+            // Cadangkan dana sebesar perencanaan (bukan realisasi).
+            $commit = (new FundService())->commitForExpense((float) $m->amount, [
+                'date' => $m->date ?: gmdate('Y-m-d'),
+                'description' => 'Pengeluaran ' . ($m->reference ?: ('#' . $m->id)) . ' — ' . $m->name,
+                'title' => 'Kekurangan dana pengeluaran ' . ($m->reference ?: ('#' . $m->id)),
+                'reason' => 'Saldo dana accounting tidak cukup untuk pengeluaran yang disetujui.',
+                'source_type' => 'expense',
+                'source_id' => (int) $m->id,
+            ]);
+            $m->fund_committed_amount = $commit['from_accounting'];
+            $m->fund_request_id = $commit['request_id'];
         });
     }
 
     public function actionReject($id)
     {
         return $this->transition($id, [Expense::STATE_SUBMITTED, Expense::STATE_APPROVED], Expense::STATE_REJECTED, 'Pengeluaran ditolak.', function (Expense $m) {
+            $this->releaseFunds($m);
             $m->approved_at = null;
             $m->approved_by = null;
         });
     }
 
+    /**
+     * Tandai dibayar sekaligus mengisi realisasi.
+     *
+     * Body opsional: { "actual_amount": 123456, "date": "YYYY-MM-DD" }.
+     * Bila actual_amount tidak dikirim, realisasi dianggap sama dengan
+     * perencanaan (tidak ada sisa yang dikembalikan).
+     */
     public function actionPay($id)
     {
-        return $this->transition($id, [Expense::STATE_APPROVED], Expense::STATE_PAID, 'Pengeluaran ditandai dibayar.', function (Expense $m) {
-            $m->paid_at = gmdate('Y-m-d H:i:s');
-        });
+        $cfg = $this->cfg();
+        $this->resolveExpand($cfg);
+        $this->authorize('update', $cfg);
+
+        /** @var Expense $model */
+        $model = $this->findModel($cfg, $id);
+        if ((string) $model->state !== Expense::STATE_APPROVED) {
+            throw new BadRequestHttpException("Transisi tidak valid dari status '{$model->state}'.");
+        }
+
+        $body = $this->jsonBody();
+        $committed = (float) $model->fund_committed_amount;
+        $planned = (float) $model->amount;
+        $requestId = $model->fund_request_id !== null ? (int) $model->fund_request_id : null;
+        $actual = array_key_exists('actual_amount', $body) && $body['actual_amount'] !== '' && $body['actual_amount'] !== null
+            ? (float) $body['actual_amount']
+            : $planned;
+
+        if ($actual < 0) {
+            throw new ValidationException(['actual_amount' => ['Realisasi tidak boleh negatif.']]);
+        }
+
+        $settle = (new FundService())->settleExpense($committed, $actual, $requestId, [
+            'date' => $model->date ?: gmdate('Y-m-d'),
+            'description' => 'Realisasi pengeluaran ' . ($model->reference ?: ('#' . $model->id)),
+            'source_type' => 'expense',
+            'source_id' => (int) $model->id,
+            'title' => 'Kelebihan realisasi ' . ($model->reference ?: ('#' . $model->id)),
+        ]);
+
+        $model->actual_amount = $actual;
+        $model->returned_amount = $settle['returned'];
+        $model->fund_request_id = $settle['request_id'];
+        // Accounting menanggung min(committed, actual) + tambahan (bila ada).
+        $model->fund_committed_amount = round(min($committed, $actual) + $settle['extra_from_accounting'], 4);
+        $model->state = Expense::STATE_PAID;
+        $model->paid_at = gmdate('Y-m-d H:i:s');
+        $model->settled_at = gmdate('Y-m-d H:i:s');
+        if (!$model->save()) {
+            throw new ValidationException($model->getErrors());
+        }
+
+        return [
+            'data' => $this->serialize($model, $cfg, true),
+            'message' => $settle['returned'] > 0
+                ? 'Pengeluaran dibayar. Sisa ' . number_format($settle['returned'], 2, ',', '.') . ' dikembalikan ke dana accounting.'
+                : 'Pengeluaran ditandai dibayar.',
+        ];
     }
 
     public function actionCancel($id)
     {
-        return $this->transition($id, [Expense::STATE_DRAFT, Expense::STATE_SUBMITTED, Expense::STATE_APPROVED, Expense::STATE_REJECTED], Expense::STATE_CANCELLED, 'Pengeluaran dibatalkan.');
+        return $this->transition($id, [Expense::STATE_DRAFT, Expense::STATE_SUBMITTED, Expense::STATE_APPROVED, Expense::STATE_REJECTED], Expense::STATE_CANCELLED, 'Pengeluaran dibatalkan.', function (Expense $m) {
+            $this->releaseFunds($m, 'Pengeluaran dibatalkan — dana dikembalikan');
+        });
     }
 
     public function actionDraft($id)
@@ -62,6 +142,27 @@ class ExpenseController extends ResourceController
             $m->approved_by = null;
             $m->paid_at = null;
         });
+    }
+
+    /** Kembalikan dana yang masih dicadangkan (hanya sekali). */
+    private function releaseFunds(Expense $m, string $description = 'Pengeluaran dibatalkan — dana dikembalikan'): void
+    {
+        $committed = (float) $m->fund_committed_amount;
+        if ($committed > 0 && !in_array((string) $m->state, [Expense::STATE_PAID], true)) {
+            (new FundService())->releaseExpense($committed, [
+                'date' => $m->date ?: gmdate('Y-m-d'),
+                'description' => $description . ' (' . ($m->reference ?: ('#' . $m->id)) . ')',
+                'source_type' => 'expense',
+                'source_id' => (int) $m->id,
+            ]);
+        }
+        // Permintaan dana kas terkait tidak diperlukan lagi.
+        if ($m->fund_request_id !== null) {
+            (new FundService())->cancelRequest((int) $m->fund_request_id, 'Dibatalkan karena pengeluaran ' . ($m->reference ?: ('#' . $m->id)) . ' dibatalkan/ditolak.');
+            $m->fund_request_id = null;
+        }
+        $m->fund_committed_amount = 0;
+        $m->returned_amount = 0;
     }
 
     private function transition(int|string $id, array $from, string $to, string $message, ?callable $beforeSave = null): array
@@ -89,5 +190,14 @@ class ExpenseController extends ResourceController
             'data' => $this->serialize($model, $cfg, true),
             'message' => $message,
         ];
+    }
+
+    /** @return array<string,mixed> */
+    private function jsonBody(): array
+    {
+        $raw = Yii::$app->request->getRawBody();
+        $decoded = json_decode((string) $raw, true);
+
+        return is_array($decoded) ? $decoded : (array) Yii::$app->request->post();
     }
 }

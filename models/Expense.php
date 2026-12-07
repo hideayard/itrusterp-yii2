@@ -128,7 +128,8 @@ class Expense extends BaseModel
             'id', 'reference', 'name', 'description', 'category_id', 'employee_id',
             'company_id', 'currency_id', 'account_id', 'journal_id', 'payment_mode',
             'state', 'date', 'paid_at', 'approved_at', 'approved_by', 'amount',
-            'receipt_reference', 'notes', 'creator_id', 'created_at', 'updated_at', 'deleted_at',
+            'actual_amount', 'fund_committed_amount', 'returned_amount', 'fund_request_id',
+            'settled_at', 'receipt_reference', 'notes', 'creator_id', 'created_at', 'updated_at', 'deleted_at',
         ];
     }
 
@@ -136,12 +137,24 @@ class Expense extends BaseModel
     {
         return [
             'amount' => 'float',
+            'actual_amount' => 'float',
+            'fund_committed_amount' => 'float',
+            'returned_amount' => 'float',
             'date' => 'iso',
             'paid_at' => 'iso',
             'approved_at' => 'iso',
+            'settled_at' => 'iso',
             'created_at' => 'iso',
             'updated_at' => 'iso',
             'deleted_at' => 'iso',
+        ];
+    }
+
+    /** Selisih perencanaan vs realisasi (positif = sisa, negatif = lebih). */
+    public static function apiComputed(): array
+    {
+        return [
+            'variance' => fn ($m) => round((float) $m->amount - (float) $m->actual_amount, 2),
         ];
     }
 
@@ -178,6 +191,11 @@ class Expense extends BaseModel
             'approved_at' => ['date'],
             'approved_by' => ['integer', 'exists:users'],
             'amount' => ['required', 'number', 'min_num:0'],
+            'actual_amount' => ['number', 'min_num:0'],
+            'fund_committed_amount' => ['number', 'min_num:0'],
+            'returned_amount' => ['number', 'min_num:0'],
+            'fund_request_id' => ['integer'],
+            'settled_at' => ['date'],
             'receipt_reference' => ['string', 'max:255'],
             'notes' => ['string'],
         ];

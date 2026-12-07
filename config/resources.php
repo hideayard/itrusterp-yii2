@@ -110,6 +110,9 @@ use app\models\Expense;
 use app\models\ExpenseCategory;
 use app\models\Asset;
 use app\models\AssetCategory;
+use app\models\FundAccount;
+use app\models\FundTransaction;
+use app\models\FundRequest;
 use app\models\SalaryComponent;
 use app\models\EmployeeSalary;
 use app\models\Payslip;
@@ -551,7 +554,7 @@ return [
         'permission' => 'expense_expense',
         'exact' => ['id', 'category_id', 'employee_id', 'company_id', 'currency_id', 'account_id', 'journal_id', 'state', 'payment_mode'],
         'partial' => ['name', 'reference', 'receipt_reference'],
-        'sorts' => ['id', 'reference', 'name', 'date', 'amount', 'state', 'created_at'],
+        'sorts' => ['id', 'reference', 'name', 'date', 'amount', 'actual_amount', 'state', 'created_at'],
         'includes' => ['category', 'employee', 'company', 'currency', 'account', 'journal', 'approver', 'creator'],
         'defaultIncludes' => ['category', 'employee'],
         'soft' => true,
@@ -590,6 +593,58 @@ return [
         'includes' => ['category', 'partner', 'company', 'currency', 'creator'],
         'defaultIncludes' => ['category'],
         'soft' => true,
+    ],
+
+    // ======================= FUNDS (DANA) =======================
+    'fund-account' => [
+        'label' => 'Kantong dana',
+        'pattern' => 'funds/accounts',
+        'model' => FundAccount::class,
+        'permission' => 'fund_account',
+        'exact' => ['id', 'code', 'company_id', 'account_id', 'is_active'],
+        'partial' => ['name', 'code'],
+        'orPartial' => ['q' => ['name', 'code']],
+        'sorts' => ['id', 'code', 'name', 'balance', 'created_at'],
+        'includes' => ['account', 'company', 'creator'],
+        'soft' => true,
+        // Dua kantong dana tetap; hanya boleh dilihat dan diubah (mis. target kas).
+        'actions' => ['index', 'view', 'update'],
+    ],
+    'fund-transaction' => [
+        'label' => 'Mutasi dana',
+        'pattern' => 'funds/transactions',
+        'model' => FundTransaction::class,
+        'permission' => 'fund_transaction',
+        'actions' => ['index', 'view'],
+        'exact' => ['id', 'fund_account_id', 'direction', 'category', 'date', 'company_id'],
+        'partial' => ['reference', 'description'],
+        'orPartial' => ['q' => ['reference', 'description']],
+        'sorts' => ['id', 'reference', 'date', 'amount', 'created_at'],
+        'includes' => ['fund_account', 'company', 'creator'],
+        'defaultIncludes' => ['fund_account'],
+        'soft' => true,
+    ],
+    'fund-request' => [
+        'label' => 'Permintaan dana',
+        'pattern' => 'funds/requests',
+        'model' => FundRequest::class,
+        'controller' => 'v1/fund-request',
+        'permission' => 'fund_request',
+        'exact' => ['id', 'fund_account_id', 'state', 'requested_by', 'approved_by', 'company_id', 'date'],
+        'partial' => ['reference', 'title'],
+        'orPartial' => ['q' => ['reference', 'title']],
+        'sorts' => ['id', 'reference', 'title', 'date', 'amount', 'state', 'created_at'],
+        'includes' => ['fund_account', 'requester', 'approver', 'company', 'creator'],
+        'defaultIncludes' => ['fund_account'],
+        'soft' => true,
+        'extraRoutes' => [
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/submit', 'action' => 'submit'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/approve', 'action' => 'approve'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/reject', 'action' => 'reject'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/pay', 'action' => 'pay'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/cancel', 'action' => 'cancel'],
+            ['verb' => 'POST', 'pattern' => '<id:\d+>/draft', 'action' => 'draft'],
+        ],
     ],
 
     // ======================= PURCHASES =======================
