@@ -57,6 +57,15 @@ class Expense extends BaseModel
             $this->payment_mode ??= self::PAY_OWN;
         }
 
+        // Kolom numeric NOT NULL: klien boleh mengirim null (mis. form baru
+        // yang belum mengisi realisasi). Tanpa ini MySQL menolak dengan
+        // "Column 'actual_amount' cannot be null" (SQLSTATE 23000 / 1048).
+        foreach (['actual_amount', 'fund_committed_amount', 'returned_amount'] as $column) {
+            if ($this->hasAttribute($column) && $this->getAttribute($column) === null) {
+                $this->setAttribute($column, 0);
+            }
+        }
+
         // Default akun dari kategori bila kosong.
         if (!$this->account_id && $this->category_id) {
             $cat = ExpenseCategory::find()->withTrashed()->where(['id' => (int) $this->category_id])->one();
