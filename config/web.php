@@ -43,6 +43,9 @@ $config = [
                     'levels' => ['error', 'warning'],
                 ],
                 // Kirim error ke Telegram bila kredensial diisi (lihat AUREUS_TELEGRAM_*).
+                // Tanpa batasan `categories`: error tak terduga dicatat Yii dengan
+                // kategori nama class (RuntimeException, PDOException, …), bukan
+                // hanya `application`/`yii\*`. Filter 4xx dilakukan di target.
                 (string) (getenv('AUREUS_TELEGRAM_BOT_TOKEN') ?: '') !== ''
                     ? [
                         'class' => \app\components\TelegramTarget::class,
@@ -50,7 +53,6 @@ $config = [
                             ',',
                             (string) (getenv('AUREUS_TELEGRAM_LOG_LEVELS') ?: 'error')
                         ))) ?: ['error'],
-                        'categories' => ['application', 'yii\*'],
                         'logVars' => [],
                     ]
                     : null,

@@ -365,13 +365,48 @@ Untuk mengarahkan ke topik tertentu, isi `AUREUS_TELEGRAM_THREAD_ID`:
 Alternatif: kirim pesan di topik itu, lalu lihat `getUpdates` dan ambil
 `"message_thread_id"` dari objek `message`.
 
-**Yang dikirim:** level `error` (default, bisa `error,warning`), memuat app id,
-waktu UTC, kategori, pesan exception, lokasi file:baris, dan 6 baris stack trace
-pertama. `AUREUS_TELEGRAM_MIN_INTERVAL` membatasi frekuensi (default 60 detik)
-agar error beruntun tidak membanjiri Telegram.
+**Yang dikirim:** error server — exception tak terduga (5xx) **dan** semua error
+level `error` (default; bisa `error,warning`). Pesan memuat app id, waktu UTC,
+`METHOD URL`, `ref`, kategori, pesan exception, lokasi file:baris, dan 6 baris
+stack trace pertama. `ref` sama dengan yang tampil ke klien, sehingga keluhan
+pengguna mudah dicocokkan:
 
-> Catatan: error fatal PHP **sebelum** framework siap tidak tertangkap, tetap
-> hanya masuk ke log file / error log web server.
+```bash
+docker exec itrust-api grep <ref> runtime/logs/app.log
+```
+
+Error 4xx (validasi 422, izin 403, 404) **tidak** dikirim ke Telegram — itu bukan
+kegagalan server. `AUREUS_TELEGRAM_MIN_INTERVAL` membatasi frekuensi (default 60
+detik) agar error beruntun tidak membanjiri grup; batas ini berlaku lintas-request
+lewat cache aplikasi.
+
+> **Penting untuk Docker:** `.env` di root **tidak** ikut ke dalam image
+> (lihat `.dockerignore`). Container membaca variabel dari `docker/env/api.env`
+> (dipasang `docker-compose.yml` → `env_file`). Jadi di server Docker isikan
+> `AUREUS_TELEGRAM_*` di **`docker/env/api.env`**, lalu
+> `docker compose up -d` (atau `bash scripts/sync-update.sh`). Tanpa itu, fitur
+> tetap mati walau `.env` berisi token.
+
+Cek cepat apakah container sudah membaca token:
+
+```bash
+docker exec itrust-api sh -c 'test -n "$AUREUS_TELEGRAM_BOT_TOKEN" && echo "token: ada" || echo "token: KOSONG"'
+```
+
+Uji kirim tanpa menunggu error sungguhan (mengirim satu pesan uji ke grup):
+
+```bash
+docker exec itrust-api php -r '
+require "/var/www/html/vendor/autoload.php";
+require "/var/www/html/vendor/yiisoft/yii2/Yii.php";
+new yii\console\Application(require "/var/www/html/config/console.php");
+Yii::error("Uji notifikasi Telegram dari iTrustERP", "application");
+Yii::getLogger()->flush(true);
+'
+```
+
+> Catatan: error fatal PHP **sebelum** framework siap (parse error, kehabisan
+> memori) tidak tertangkap, tetap hanya masuk ke log file / error log web server.
 
 ---
 
@@ -622,7 +657,8 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | Halaman Astro masih tampilan lama | `npm run build` lalu restart `npm run start:dev` (server menyajikan `dist/`, bukan `src/`) |
 | `/accounting/cashflow` → `500 Server Error` | Kolom `deleted_at` tabel jurnal belum ada → `bash scripts/sync-update.sh --no-build`, lalu rebuild API |
 | `/expenses` → `500 Server Error` (lokal normal) | Kolom perencanaan/realisasi belum ada di server → `bash scripts/sync-update.sh` (jalankan migrasi + rebuild) |
-| API `500` tanpa pesan | `docker exec itrust-api tail -50 runtime/logs/app.log` |
+| API `500` tanpa pesan | `docker exec itrust-api tail -50 runtime/logs/app.log` (atau grep `ref` dari pesan klien) |
+| Error tidak masuk ke Telegram | (Docker) variabel harus di `docker/env/api.env`, bukan `.env`; cek `docker exec itrust-api sh -c 'echo $AUREUS_TELEGRAM_BOT_TOKEN'` lalu `docker compose up -d` |
 
 ### 11.5 Rollback
 

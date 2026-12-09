@@ -37,7 +37,7 @@ class TelegramTarget extends Target
     /** Sertakan potongan stack trace. */
     public bool $includeTrace = true;
 
-    private static float $lastSentAt = 0.0;
+    private const CACHE_KEY = 'telegram:last_sent_at';
 
     public function init()
     {
@@ -58,20 +58,51 @@ class TelegramTarget extends Target
             return;
         }
 
-        $now = microtime(true);
-        if ($this->minInterval > 0 && ($now - self::$lastSentAt) < $this->minInterval) {
-            // Terlalu sering: lewati agar tidak membanjiri Telegram / memperlambat request.
+        // Hanya error server/tak terduga. 4xx (validasi, izin, 404) bukan
+        // kegagalan server — jangan dikirim agar Telegram tidak banjir.
+        $messages = array_values(array_filter(
+            $this->messages,
+            fn ($m) => !$this->isClientError($m[0])
+        ));
+        if ($messages === []) {
             return;
         }
 
-        $text = $this->buildMessage();
+        // Throttle lintas-request lewat cache (static property hanya berlaku
+        // dalam satu request; PHP-FPM memproses tiap request di proses yang
+        // sama namun objek baru, jadi static tidak menahan).
+        $now = time();
+        if ($this->minInterval > 0) {
+            $cache = \Yii::$app->has('cache') ? \Yii::$app->cache : null;
+            if ($cache !== null) {
+                $last = (float) ($cache->get(self::CACHE_KEY) ?: 0);
+                if ($last > 0 && ($now - (int) $last) < $this->minInterval) {
+                    return;
+                }
+            }
+        }
+
+        $text = $this->buildMessage($messages);
         $ok = $this->send($text);
-        if ($ok) {
-            self::$lastSentAt = $now;
+        if ($ok && $this->minInterval > 0 && \Yii::$app->has('cache')) {
+            \Yii::$app->cache->set(self::CACHE_KEY, $now, max(60, $this->minInterval * 2));
         }
     }
 
-    private function buildMessage(): string
+    /** Apakah pesan ini berasal dari error 4xx (bukan kegagalan server)? */
+    private function isClientError($text): bool
+    {
+        if ($text instanceof \yii\web\HttpException) {
+            return $text->statusCode < 500;
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<int,array{0:mixed,1:int,2:string,3:float}> $messages
+     */
+    private function buildMessage(array $messages): string
     {
         $app = (string) (\Yii::$app->id ?? 'app');
         $env = defined('YII_ENV') ? YII_ENV : '?';
@@ -79,13 +110,25 @@ class TelegramTarget extends Target
 
         $lines[] = '🚨 <b>' . $this->escape($app) . '</b> · ' . $this->escape($env);
         $lines[] = '<i>' . gmdate('Y-m-d H:i:s') . ' UTC</i>';
+
+        $request = \Yii::$app->has('request') ? \Yii::$app->request : null;
+        if ($request instanceof \yii\web\Request) {
+            $lines[] = $this->escape($request->getMethod() . ' ' . $request->getUrl());
+        }
         $lines[] = '';
 
-        foreach ($this->messages as $message) {
+        foreach ($messages as $message) {
             [$text, $level, $category, $timestamp] = $message;
             $levelName = $this->levelName($level);
 
-            $lines[] = "<b>[{$levelName}]</b> {$this->escape((string) $category)}";
+            // Ref dititipkan pada kategori oleh ApiErrorHandler (app.error.<ref>).
+            $ref = '';
+            if (preg_match('/\.([a-f0-9]{8})$/', (string) $category, $m)) {
+                $ref = $m[1];
+            }
+            $categoryLabel = $ref !== '' ? 'ref ' . $ref . ' · ' . (string) $category : (string) $category;
+
+            $lines[] = "<b>[{$levelName}]</b> {$this->escape($categoryLabel)}";
 
             if ($text instanceof \Throwable) {
                 $lines[] = $this->escape(get_class($text) . ': ' . $text->getMessage());
@@ -143,7 +186,7 @@ class TelegramTarget extends Target
     }
 
     /** Kirim via Bot API. Mengembalikan true bila sukses. */
-    private function send(string $text): bool
+    protected function send(string $text): bool
     {
         $url = 'https://api.telegram.org/bot' . $this->botToken . '/sendMessage';
 

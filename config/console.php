@@ -21,12 +21,24 @@ $config = [
             'class' => \yii\caching\FileCache::class,
         ],
         'log' => [
-            'targets' => [
+            'targets' => array_values(array_filter([
                 [
                     'class' => \yii\log\FileTarget::class,
                     'levels' => ['error', 'warning'],
                 ],
-            ],
+                // Error dari perintah CLI/script juga dikirim ke Telegram bila
+                // kredensial diisi (lihat AUREUS_TELEGRAM_*).
+                (string) (getenv('AUREUS_TELEGRAM_BOT_TOKEN') ?: '') !== ''
+                    ? [
+                        'class' => \app\components\TelegramTarget::class,
+                        'levels' => array_filter(array_map('trim', explode(
+                            ',',
+                            (string) (getenv('AUREUS_TELEGRAM_LOG_LEVELS') ?: 'error')
+                        ))) ?: ['error'],
+                        'logVars' => [],
+                    ]
+                    : null,
+            ])),
         ],
         'db' => $db,
     ],

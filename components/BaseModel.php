@@ -104,9 +104,29 @@ abstract class BaseModel extends ActiveRecord
         return [];
     }
 
+    /**
+     * Atribut yang boleh ditulis dari payload API.
+     *
+     * Disaring terhadap kolom yang benar-benar ada di tabel: bila kode lebih
+     * baru dari skema (migrasi belum dijalankan di server), field baru tidak
+     * ikut diproses. Tanpa ini `setAttribute()` melempar InvalidArgumentException
+     * dan API membalas 500 "Server Error." tanpa keterangan.
+     */
     public static function writableAttributes(): array
     {
-        return array_keys(static::apiRules());
+        return static::existingAttributes(array_keys(static::apiRules()));
+    }
+
+    /** Saring daftar nama atribut agar hanya yang ada di tabel (urutan dipertahankan). */
+    protected static function existingAttributes(array $keys): array
+    {
+        try {
+            $columns = static::getTableSchema()->columns;
+        } catch (\Throwable $e) {
+            return $keys;
+        }
+
+        return array_values(array_filter($keys, static fn ($key) => isset($columns[$key])));
     }
 
     public function fields(): array
@@ -192,8 +212,10 @@ abstract class BaseModel extends ActiveRecord
     public function rules(): array
     {
         $rules = [];
-        foreach (static::apiRules() as $attr => $specs) {
-            foreach ((array) $specs as $spec) {
+        // Abaikan aturan untuk kolom yang belum ada di tabel (skema tertinggal
+        // dari kode) agar validasi tidak melempar exception → 500.
+        foreach (static::existingAttributes(array_keys(static::apiRules())) as $attr) {
+            foreach ((array) static::apiRules()[$attr] as $spec) {
                 $rule = $this->buildRule((string) $attr, (string) $spec);
                 if ($rule !== []) {
                     $rules[] = $rule;
