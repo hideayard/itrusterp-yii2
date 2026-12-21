@@ -37,9 +37,25 @@ class AccountPoster
             throw new ValidationException([], 'Only draft entries can be posted.');
         }
 
+        if ($this->validDate((string) ($move['date'] ?? '')) === null) {
+            throw new ValidationException(['date' => ['The entry date is invalid.']]);
+        }
+
         $lines = $this->lines($moveId);
         if ($lines === []) {
             throw new ValidationException([], 'This entry has no lines to post.');
+        }
+
+        foreach ($lines as $line) {
+            foreach (['debit', 'credit', 'price_unit', 'price_subtotal', 'price_total', 'quantity', 'discount'] as $column) {
+                $value = $line[$column] ?? 0;
+                if (!is_numeric($value) || !is_finite((float) $value)) {
+                    throw new ValidationException([], "Line amount '{$column}' must be a finite number.");
+                }
+                if ((float) $value < 0) {
+                    throw new ValidationException([], "Line amount '{$column}' must not be negative.");
+                }
+            }
         }
 
         $isOutgoing = in_array($move['move_type'], ['out_invoice', 'out_refund'], true);
@@ -52,6 +68,10 @@ class AccountPoster
                 $accountId = $line['account_id'] !== null
                     ? (int) $line['account_id']
                     : $this->lineAccount($move, $line, $isOutgoing);
+
+                if ($accountId === null || !$this->accountExists($accountId)) {
+                    throw new ValidationException([], 'Every journal line must reference an existing account.');
+                }
 
                 $amount = $this->lineAmount($line);
                 $side = $this->sideFor($move, $accountId, $isOutgoing, $isRefund);
@@ -119,13 +139,16 @@ class AccountPoster
             }
 
             $totals = $this->totals($moveId);
+            if (abs($totals['debit'] - $totals['credit']) > 0.0001) {
+                throw new ValidationException([], 'Journal entry is not balanced: total debit must equal total credit.');
+            }
+            if ($totals['debit'] <= 0) {
+                throw new ValidationException([], 'Journal entry has no debit/credit amount.');
+            }
+
             $name = (string) ($move['name'] ?? '');
             if ($name === '') {
-                $name = SequenceService::next('account.move', $move['company_id'] !== null ? (int) $move['company_id'] : null, [
-                    'name' => 'Account Move',
-                    'prefix' => 'MOVE/',
-                    'padding' => 5,
-                ]);
+                $name = self::nextMoveName((int) $move['journal_id'], $this->journalCode($move['journal_id']), (string) ($move['date'] ?? ''), $move['company_id'] !== null ? (int) $move['company_id'] : null);
             }
 
             $db->createCommand()->update('accounts_account_moves', [
@@ -169,6 +192,11 @@ class AccountPoster
             throw new ValidationException([], 'Only posted entries can be reset to draft.');
         }
 
+        if (in_array((string) ($move['payment_state'] ?? ''), ['paid', 'partial', 'in_payment'], true)
+            || round((float) $move['amount_residual'], 4) < round((float) $move['amount_total'], 4) - 0.0001) {
+            throw new ValidationException([], 'Documents that already have payments cannot be reset to draft.');
+        }
+
         $db->createCommand()->update('accounts_account_move_lines', ['parent_state' => 'draft'], ['move_id' => $moveId])->execute();
         $db->createCommand()->update('accounts_account_moves', [
             'state' => 'draft',
@@ -176,6 +204,361 @@ class AccountPoster
         ], ['id' => $moveId])->execute();
 
         return ['id' => $moveId, 'state' => 'draft'];
+    }
+
+    /**
+     * Buat entri jurnal berpasangan yang langsung posted.
+     *
+     * Dipakai modul yang sebelumnya belum masuk buku besar (pengeluaran,
+     * penyusutan aset, write-off piutang/hutang). Semua baris wajib punya akun
+     * valid, nominal finite/non-negatif, dan total debit = total kredit.
+     *
+     * @param array{journal_id?:int,company_id?:int,currency_id?:int,partner_id?:int,date?:string,reference?:string,move_type?:string,name?:string} $opts
+     * @param array<int,array{account_id:int,debit?:float,credit?:float,name?:string,partner_id?:int,display_type?:string}> $lines
+     * @return array{move_id:int,name:string,debit:float,credit:float,line_ids:array<int,int>}
+     */
+    public function createEntry(array $opts, array $lines): array
+    {
+        $db = Yii::$app->db;
+        $date = $this->validDate((string) ($opts['date'] ?? '')) ?? date('Y-m-d');
+
+        $journalId = isset($opts['journal_id']) ? (int) $opts['journal_id'] : 0;
+        $journal = $journalId > 0
+            ? (new Query())->from('accounts_journals')->where(['id' => $journalId])->one()
+            : (new Query())->from('accounts_journals')->where(['type' => 'general'])->orderBy(['id' => SORT_ASC])->one();
+        if (!$journal) {
+            throw new ValidationException([], 'No journal is available for this entry.');
+        }
+        $journalId = (int) $journal['id'];
+
+        $companyId = isset($opts['company_id']) && $opts['company_id'] !== null
+            ? (int) $opts['company_id']
+            : ($journal['company_id'] !== null ? (int) $journal['company_id'] : null);
+        $currencyId = isset($opts['currency_id']) && $opts['currency_id'] !== null
+            ? (int) $opts['currency_id']
+            : ($journal['currency_id'] !== null ? (int) $journal['currency_id'] : (int) ((new Query())->from('currencies')->select('id')->orderBy(['id' => SORT_ASC])->scalar() ?: 0));
+        if ($currencyId <= 0) {
+            throw new ValidationException([], 'No currency is available for this journal entry.');
+        }
+
+        if ($lines === []) {
+            throw new ValidationException([], 'Journal entry must have at least two lines.');
+        }
+
+        $debitTotal = 0.0;
+        $creditTotal = 0.0;
+        $normalized = [];
+        foreach ($lines as $line) {
+            $accountId = isset($line['account_id']) ? (int) $line['account_id'] : 0;
+            if ($accountId <= 0 || !$this->accountExists($accountId)) {
+                throw new ValidationException([], 'Every journal line must reference an existing account.');
+            }
+            $debit = (float) ($line['debit'] ?? 0);
+            $credit = (float) ($line['credit'] ?? 0);
+            foreach ([$debit, $credit] as $value) {
+                if (!is_finite($value) || $value < 0) {
+                    throw new ValidationException([], 'Journal line amounts must be finite and non-negative.');
+                }
+            }
+            if ($debit <= 0 && $credit <= 0) {
+                throw new ValidationException([], 'Every journal line must have a debit or credit amount.');
+            }
+            if ($debit > 0 && $credit > 0) {
+                throw new ValidationException([], 'A journal line cannot have both debit and credit.');
+            }
+            $debitTotal += $debit;
+            $creditTotal += $credit;
+            $normalized[] = [
+                'account_id' => $accountId,
+                'debit' => round($debit, 4),
+                'credit' => round($credit, 4),
+                'name' => isset($line['name']) && $line['name'] !== '' ? (string) $line['name'] : (string) ($opts['reference'] ?? 'Journal entry'),
+                'partner_id' => isset($line['partner_id']) && $line['partner_id'] !== null ? (int) $line['partner_id'] : ($opts['partner_id'] ?? null),
+                'display_type' => isset($line['display_type']) && $line['display_type'] !== '' ? (string) $line['display_type'] : 'product',
+            ];
+        }
+
+        if (abs($debitTotal - $creditTotal) > 0.0001) {
+            throw new ValidationException([], 'Journal entry is not balanced: total debit must equal total credit.');
+        }
+
+        $name = isset($opts['name']) && trim((string) $opts['name']) !== ''
+            ? (string) $opts['name']
+            : self::nextMoveName($journalId, (string) ($journal['code'] ?? ''), $date, $companyId);
+
+        $now = date('Y-m-d H:i:s');
+        $transaction = $db->beginTransaction();
+        try {
+            $db->createCommand()->insert('accounts_account_moves', [
+                'journal_id' => $journalId,
+                'company_id' => $companyId,
+                'currency_id' => $currencyId,
+                'partner_id' => $opts['partner_id'] ?? null,
+                'creator_id' => Yii::$app->access?->currentUserId(),
+                'name' => $name,
+                'reference' => $opts['reference'] ?? null,
+                'state' => 'posted',
+                'move_type' => $opts['move_type'] ?? 'entry',
+                'payment_state' => 'not_paid',
+                'date' => $date,
+                'amount_untaxed' => 0,
+                'amount_tax' => 0,
+                'amount_total' => round($debitTotal, 4),
+                'amount_residual' => 0,
+                'amount_total_signed' => round($debitTotal, 4),
+                'amount_total_in_currency_signed' => round($debitTotal, 4),
+                'created_at' => $now,
+                'updated_at' => $now,
+            ])->execute();
+            $moveId = (int) $db->getLastInsertID();
+
+            $lineIds = [];
+            foreach ($normalized as $line) {
+                $balance = round($line['debit'] - $line['credit'], 4);
+                $amount = max($line['debit'], $line['credit']);
+                $db->createCommand()->insert('accounts_account_move_lines', [
+                    'move_id' => $moveId,
+                    'journal_id' => $journalId,
+                    'company_id' => $companyId,
+                    'company_currency_id' => $currencyId,
+                    'currency_id' => $currencyId,
+                    'account_id' => $line['account_id'],
+                    'partner_id' => $line['partner_id'],
+                    'creator_id' => Yii::$app->access?->currentUserId(),
+                    'name' => $line['name'],
+                    'parent_state' => 'posted',
+                    'display_type' => $line['display_type'],
+                    'date' => $date,
+                    'quantity' => 1,
+                    'price_unit' => $amount,
+                    'price_subtotal' => $amount,
+                    'price_total' => $amount,
+                    'debit' => $line['debit'],
+                    'credit' => $line['credit'],
+                    'balance' => $balance,
+                    'amount_currency' => $balance,
+                    'amount_residual' => 0,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ])->execute();
+                $lineIds[] = (int) $db->getLastInsertID();
+            }
+
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            $transaction->rollBack();
+            throw $e;
+        }
+
+        return [
+            'move_id' => $moveId,
+            'name' => $name,
+            'debit' => round($debitTotal, 4),
+            'credit' => round($creditTotal, 4),
+            'line_ids' => $lineIds,
+        ];
+    }
+
+    /**
+     * Balik jurnal posted: entri baru dengan debit/kredit tertukar dan
+     * `reversed_entry_id` menunjuk entri asal. Entri asal tetap posted
+     * (jejak audit); pembatalan piutang/hutang memakai tipe refund.
+     */
+    public function reverse(int $moveId, array $opts = []): array
+    {
+        $db = Yii::$app->db;
+        $move = $this->move($moveId);
+
+        if ((string) $move['state'] !== 'posted') {
+            throw new ValidationException([], 'Only posted entries can be reversed.');
+        }
+
+        $existing = (new Query())
+            ->from('accounts_account_moves')
+            ->where(['reversed_entry_id' => $moveId])
+            ->andWhere(['!=', 'state', 'cancel'])
+            ->select('id')
+            ->scalar();
+        if ($existing !== false && $existing !== null) {
+            throw new ValidationException([], 'This entry has already been reversed.');
+        }
+
+        $lines = $this->lines($moveId);
+        if ($lines === []) {
+            throw new ValidationException([], 'This entry has no lines to reverse.');
+        }
+
+        $date = $this->validDate((string) ($opts['date'] ?? '')) ?? date('Y-m-d');
+        $journalId = $move['journal_id'] !== null ? (int) $move['journal_id'] : 0;
+        $journal = $journalId > 0
+            ? (new Query())->from('accounts_journals')->where(['id' => $journalId])->one()
+            : null;
+        if (!$journal) {
+            $journal = (new Query())->from('accounts_journals')->where(['type' => 'general'])->orderBy(['id' => SORT_ASC])->one();
+        }
+        if (!$journal) {
+            throw new ValidationException([], 'No journal is available for the reversal.');
+        }
+        $journalId = (int) $journal['id'];
+        $companyId = $move['company_id'] !== null ? (int) $move['company_id'] : ($journal['company_id'] !== null ? (int) $journal['company_id'] : null);
+        $currencyId = $move['currency_id'] !== null
+            ? (int) $move['currency_id']
+            : ($journal['currency_id'] !== null ? (int) $journal['currency_id'] : (int) ((new Query())->from('currencies')->select('id')->orderBy(['id' => SORT_ASC])->scalar() ?: 0));
+        if ($currencyId <= 0) {
+            throw new ValidationException([], 'No currency is available for the reversal.');
+        }
+
+        $moveType = match ((string) $move['move_type']) {
+            'out_invoice' => 'out_refund',
+            'in_invoice' => 'in_refund',
+            'out_refund' => 'out_invoice',
+            'in_refund' => 'in_invoice',
+            default => 'entry',
+        };
+        $name = self::nextMoveName($journalId, 'R' . (string) ($journal['code'] ?? 'MOVE'), $date, $companyId);
+        $reference = 'Reversal of ' . (string) ($move['name'] ?? ('#' . $moveId));
+        $now = date('Y-m-d H:i:s');
+
+        $transaction = $db->beginTransaction();
+        try {
+            $db->createCommand()->insert('accounts_account_moves', [
+                'journal_id' => $journalId,
+                'company_id' => $companyId,
+                'currency_id' => $currencyId,
+                'partner_id' => $move['partner_id'],
+                'reversed_entry_id' => $moveId,
+                'creator_id' => Yii::$app->access?->currentUserId(),
+                'name' => $name,
+                'reference' => $reference,
+                'state' => 'posted',
+                'move_type' => $moveType,
+                'payment_state' => 'not_paid',
+                'date' => $date,
+                'invoice_date' => $move['invoice_date'] ?? $date,
+                'amount_untaxed' => $move['amount_untaxed'],
+                'amount_tax' => $move['amount_tax'],
+                'amount_total' => $move['amount_total'],
+                'amount_residual' => 0,
+                'amount_untaxed_signed' => $move['amount_untaxed_signed'],
+                'amount_tax_signed' => $move['amount_tax_signed'],
+                'amount_total_signed' => $move['amount_total_signed'],
+                'created_at' => $now,
+                'updated_at' => $now,
+            ])->execute();
+            $reversalId = (int) $db->getLastInsertID();
+
+            $debitTotal = 0.0;
+            $creditTotal = 0.0;
+            foreach ($lines as $line) {
+                $debit = round((float) $line['credit'], 4);
+                $credit = round((float) $line['debit'], 4);
+                $debitTotal += $debit;
+                $creditTotal += $credit;
+                $balance = round($debit - $credit, 4);
+                $amountCurrency = -1 * (float) ($line['amount_currency'] ?? $line['balance'] ?? 0);
+                if (abs($amountCurrency) < 0.00001) {
+                    $amountCurrency = $balance;
+                }
+                $db->createCommand()->insert('accounts_account_move_lines', [
+                    'move_id' => $reversalId,
+                    'journal_id' => $journalId,
+                    'company_id' => $companyId,
+                    'company_currency_id' => $currencyId,
+                    'currency_id' => $line['currency_id'] !== null ? (int) $line['currency_id'] : $currencyId,
+                    'account_id' => $line['account_id'],
+                    'partner_id' => $line['partner_id'],
+                    'product_id' => $line['product_id'],
+                    'uom_id' => $line['uom_id'],
+                    'creator_id' => Yii::$app->access?->currentUserId(),
+                    'name' => 'Reversal: ' . (string) ($line['name'] ?? $move['name'] ?? ''),
+                    'reference' => $reference,
+                    'parent_state' => 'posted',
+                    'display_type' => $line['display_type'] ?? 'product',
+                    'date' => $date,
+                    'quantity' => $line['quantity'],
+                    'price_unit' => $line['price_unit'],
+                    'discount' => $line['discount'],
+                    'price_subtotal' => $line['price_subtotal'],
+                    'price_total' => $line['price_total'],
+                    'debit' => $debit,
+                    'credit' => $credit,
+                    'balance' => $balance,
+                    'amount_currency' => round($amountCurrency, 4),
+                    'amount_residual' => 0,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ])->execute();
+            }
+
+            if (abs($debitTotal - $creditTotal) > 0.0001) {
+                throw new ValidationException([], 'Reversal entry is not balanced.');
+            }
+
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            $transaction->rollBack();
+            throw $e;
+        }
+
+        return [
+            'move_id' => $reversalId,
+            'name' => $name,
+            'reversed_entry_id' => $moveId,
+            'debit' => round($debitTotal, 4),
+            'credit' => round($creditTotal, 4),
+        ];
+    }
+
+    /** Nomor dokumen per jurnal, per perusahaan, per tahun (reset tiap tahun). */
+    public static function nextMoveName(int $journalId, ?string $code, ?string $date = null, ?int $companyId = null): string
+    {
+        $date = self::validDateStatic((string) ($date ?? '')) ?? date('Y-m-d');
+        $year = substr($date, 0, 4);
+        $prefix = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', (string) $code) ?: 'MOVE');
+        $sequenceCode = 'account.move.' . ($companyId ?? 0) . '.' . $journalId . '.' . $year . '.' . $prefix;
+        $pattern = '#^' . preg_quote($prefix . '/' . $year, '#') . '/(\d+)$#';
+
+        return SequenceService::next($sequenceCode, null, [
+            'name' => 'Journal ' . $prefix . ' ' . $year,
+            'prefix' => $prefix . '/%(year)/',
+            'padding' => 5,
+            'initial_from' => [
+                'table' => 'accounts_account_moves',
+                'column' => 'name',
+                'pattern' => $pattern,
+            ],
+        ], $date);
+    }
+
+    private static function validDateStatic(string $value): ?string
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return null;
+        }
+        $value = substr($value, 0, 10);
+        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+
+        return $date !== false && $date->format('Y-m-d') === $value ? $value : null;
+    }
+
+    private function validDate(string $value): ?string
+    {
+        return self::validDateStatic($value);
+    }
+
+    private function accountExists(int $accountId): bool
+    {
+        return (new Query())->from('accounts_accounts')->where(['id' => $accountId])->exists();
+    }
+
+    private function journalCode($journalId): string
+    {
+        $code = $journalId !== null
+            ? (new Query())->from('accounts_journals')->select('code')->where(['id' => (int) $journalId])->scalar()
+            : null;
+
+        return $code !== false && $code !== null && $code !== '' ? (string) $code : 'MOVE';
     }
 
     private function move(int $moveId): array

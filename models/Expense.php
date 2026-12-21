@@ -18,6 +18,11 @@ class Expense extends BaseModel
     public const PAY_OWN = 'own_account';
     public const PAY_COMPANY = 'company_account';
 
+    /** Pengeluaran harian / reimbursement karyawan (default). */
+    public const TYPE_EMPLOYEE = 'employee';
+    /** Perbaikan aset perusahaan — dibedakan dari biaya harian. */
+    public const TYPE_ASSET_REPAIR = 'asset_repair';
+
     public static function tableName(): string
     {
         return 'expenses_expenses';
@@ -55,6 +60,11 @@ class Expense extends BaseModel
             $this->state ??= self::STATE_DRAFT;
             $this->date ??= gmdate('Y-m-d');
             $this->payment_mode ??= self::PAY_OWN;
+        }
+
+        // Kolom `type` mungkin belum ada sebelum migrasi dijalankan.
+        if ($this->hasAttribute('type') && !$this->getAttribute('type')) {
+            $this->setAttribute('type', self::TYPE_EMPLOYEE);
         }
 
         // Kolom numeric NOT NULL: klien boleh mengirim null (mis. form baru
@@ -167,6 +177,8 @@ class Expense extends BaseModel
             // UnknownPropertyException bila migrasi kolom belum dijalankan di
             // server — halaman tetap tampil (nilai 0) alih-alih 500 total.
             'variance' => fn ($m) => round((float) $m->getAttribute('amount') - (float) $m->getAttribute('actual_amount'), 2),
+            // Kolom `type` dijaga agar aman sebelum migrasi dijalankan.
+            'type' => fn ($m) => $m->hasAttribute('type') ? $m->getAttribute('type') : self::TYPE_EMPLOYEE,
         ];
     }
 
@@ -197,6 +209,7 @@ class Expense extends BaseModel
             'account_id' => ['integer', 'exists:accounts_accounts'],
             'journal_id' => ['integer', 'exists:accounts_journals'],
             'payment_mode' => ['in:own_account,company_account'],
+            'type' => ['in:employee,asset_repair'],
             'state' => ['in:draft,submitted,approved,rejected,paid,cancelled'],
             'date' => ['date'],
             'paid_at' => ['date'],

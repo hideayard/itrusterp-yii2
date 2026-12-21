@@ -66,6 +66,11 @@ class AccountDashboardController extends ApiController
 
         $sources = $this->resolveSources($request->get('sources', null));
         $operational = $this->operationalOutflow($from, $to, $granularity, $sources, $rates, $baseIdr);
+        // Rincian jenis pengeluaran (harian vs perbaikan aset) untuk dashboard.
+        $operational['expense_by_type'] = $this->expenseTypeTotals($from, $to, $sources, $rates, $baseIdr);
+
+        $cashflow = $this->cashflow($from, $to, $granularity, $operational['series']);
+        $monthly = $this->monthlyReport($from, $to, $cashflow, $sources, $rates, $baseIdr);
 
         // Saldo perusahaan = total aset − total kewajiban (posisi s/d akhir periode).
         $companyBalance = $this->balanceSheet($to);
@@ -78,11 +83,16 @@ class AccountDashboardController extends ApiController
                     'granularity' => $granularity,
                     'days' => $days,
                 ],
-                'cashflow' => $this->cashflow($from, $to, $granularity, $operational['series']),
+                'cashflow' => $cashflow,
+                'monthly' => $monthly['series'],
+                'highlights' => $monthly['highlights'],
                 'income' => round($income, 2),
                 'expense' => round($expense, 2),
                 'income_idr' => $rates->toIdr($income, $baseIdr),
                 'expense_idr' => $rates->toIdr($expense, $baseIdr),
+                // Biaya (cost) = beban akun + payroll/expenses/PO operasional.
+                'cost_expenses' => round($expense + $operational['total_idr'], 2),
+                'payroll_idr' => round((float) ($operational['by_source']['payroll']['total_idr'] ?? 0), 2),
                 'receivable' => round($receivable, 2),
                 'payable' => round($payable, 2),
                 'receivable_idr' => $rates->toIdr($receivable, $baseIdr),
@@ -221,6 +231,197 @@ class AccountDashboardController extends ApiController
             'by_source' => $perSource,
             'series' => $series,
         ];
+    }
+
+    /**
+     * Deret bulanan: penghasilan (uang masuk kas/bank), pengeluaran
+     * (jurnal kas/bank + operasional), dan saldo berjalan yang tersambung
+     * dari bulan ke bulan (saldo akhir bulan = saldo awal bulan berikutnya).
+     *
+     * Saldo berjalan memakai definisi yang sama dengan kartu "Saldo akhir":
+     * akumulasi (uang masuk − uang keluar − pengeluaran operasional).
+     *
+     * @param array<int,array<string,mixed>> $cashflow deret dari cashflow()
+     * @return array{series: array<int,array<string,mixed>>, highlights: array<string,mixed>}
+     */
+    private function monthlyReport(
+        string $from,
+        string $to,
+        array $cashflow,
+        array $sources,
+        CurrencyRateService $rates,
+        int $baseIdr,
+    ): array {
+        $before = (new \DateTimeImmutable($from))->modify('-1 day')->format('Y-m-d');
+        [$inflowBefore, $outflowBefore] = $this->cashJournalTotals(null, $before);
+        $opening = $inflowBefore - $outflowBefore - $this->operationalTotal($sources, $rates, $baseIdr, '1970-01-01', $before);
+
+        $series = [];
+        foreach ($cashflow as $row) {
+            $income = round((float) ($row['inflow'] ?? 0), 2);
+            $expense = round((float) ($row['outflow'] ?? 0) + (float) ($row['operational_outflow'] ?? 0), 2);
+            $net = round($income - $expense, 2);
+            $openingBalance = round($opening, 2);
+            $opening += $net;
+            $series[] = [
+                'bucket' => (string) ($row['bucket'] ?? $row['month'] ?? ''),
+                'income' => $income,
+                'expense' => $expense,
+                'operational' => round((float) ($row['operational_outflow'] ?? 0), 2),
+                'net' => $net,
+                'opening_balance' => $openingBalance,
+                'closing_balance' => round($opening, 2),
+            ];
+        }
+
+        return ['series' => $series, 'highlights' => $this->highlights($sources, $rates, $baseIdr)];
+    }
+
+    /**
+     * Kartu ringkas: penghasilan bulan ini, penghasilan bulan lalu, dan saldo
+     * berjalan sampai hari ini. Selalu memakai bulan kalender berjalan (bukan
+     * rentang filter) supaya angkanya tetap stabil saat pengguna mengubah filter.
+     */
+    private function highlights(array $sources, CurrencyRateService $rates, int $baseIdr): array
+    {
+        $today = new \DateTimeImmutable('today');
+        $monthStart = $today->modify('first day of this month');
+        $lastStart = $monthStart->modify('-1 month');
+        $lastEnd = $lastStart->modify('last day of this month');
+
+        [$thisInflow] = $this->cashJournalTotals($monthStart->format('Y-m-d'), $today->format('Y-m-d'));
+        [$lastInflow] = $this->cashJournalTotals($lastStart->format('Y-m-d'), $lastEnd->format('Y-m-d'));
+
+        [$inflowToDate, $outflowToDate] = $this->cashJournalTotals(null, $today->format('Y-m-d'));
+        $operationalToDate = $this->operationalTotal($sources, $rates, $baseIdr, '1970-01-01', $today->format('Y-m-d'));
+
+        return [
+            'this_month' => $monthStart->format('Y-m'),
+            'this_month_income' => round($thisInflow, 2),
+            'last_month' => $lastStart->format('Y-m'),
+            'last_month_income' => round($lastInflow, 2),
+            'running_balance' => round($inflowToDate - $outflowToDate - $operationalToDate, 2),
+            'running_as_of' => $today->format('Y-m-d'),
+        ];
+    }
+
+    /**
+     * Total uang masuk/keluar jurnal kas/bank (posted) pada rentang tanggal.
+     * `$from = null` berarti tanpa batas bawah (dipakai untuk akumulasi saldo).
+     *
+     * @return array{0:float,1:float} [inflow, outflow]
+     */
+    private function cashJournalTotals(?string $from, string $to): array
+    {
+        $query = (new Query())
+            ->from(['l' => 'accounts_account_move_lines'])
+            ->innerJoin('accounts_accounts a', 'a.id = l.account_id')
+            ->innerJoin('accounts_account_moves m', 'm.id = l.move_id')
+            ->where(['a.account_type' => 'asset_cash', 'm.state' => 'posted'])
+            ->andWhere(['<=', 'm.date', $to]);
+
+        if ($from !== null) {
+            $query->andWhere(['>=', 'm.date', $from]);
+        }
+
+        $row = $query->select([
+            'inflow' => 'COALESCE(SUM(l.debit), 0)',
+            'outflow' => 'COALESCE(SUM(l.credit), 0)',
+        ])->one();
+
+        return [(float) ($row['inflow'] ?? 0), (float) ($row['outflow'] ?? 0)];
+    }
+
+    /**
+     * Total pengeluaran operasional pada rentang (IDR), tanpa deret waktu.
+     * Dipakai untuk menghitung saldo berjalan akumulatif.
+     */
+    private function operationalTotal(array $sources, CurrencyRateService $rates, int $baseIdr, string $from, string $to): float
+    {
+        $total = 0.0;
+        foreach (self::SOURCES as $source) {
+            if (empty($sources[$source])) {
+                continue;
+            }
+
+            [$table, $dateColumn, $amountColumn, $conditions] = match ($source) {
+                'payroll' => ['payroll_payslips', 'payment_date', 'net_salary', ['state' => 'paid']],
+                'expenses' => ['expenses_expenses', 'date', 'amount', ['state' => 'paid']],
+                'po' => ['purchases_orders', 'ordered_at', 'total_amount', []],
+            };
+
+            $query = (new Query())
+                ->from($table)
+                ->where($conditions)
+                ->andWhere(['deleted_at' => null])
+                ->andWhere(['between', $dateColumn, $from . ' 00:00:00', $to . ' 23:59:59']);
+            if ($source === 'po') {
+                $query->andWhere(['in', 'state', ['purchase', 'done']]);
+            }
+
+            $rows = $query
+                ->select(['currency_id', 'amount' => "COALESCE(SUM({$amountColumn}), 0)"])
+                ->groupBy(['currency_id'])
+                ->all();
+            foreach ($rows as $row) {
+                $currencyId = $row['currency_id'] !== null ? (int) $row['currency_id'] : $baseIdr;
+                $total += $rates->toIdr((float) $row['amount'], $currencyId);
+            }
+        }
+
+        return round($total, 2);
+    }
+
+    /**
+     * Total pengeluaran berstatus paid per jenis (harian vs perbaikan aset).
+     * Bila kolom `type` belum ada (migrasi belum dijalankan), semua dianggap
+     * pengeluaran harian agar halaman tetap tampil.
+     *
+     * @return array<string,float>
+     */
+    private function expenseTypeTotals(string $from, string $to, array $sources, CurrencyRateService $rates, int $baseIdr): array
+    {
+        $out = ['employee' => 0.0, 'asset_repair' => 0.0];
+        if (empty($sources['expenses'])) {
+            return $out;
+        }
+
+        $query = (new Query())
+            ->from('expenses_expenses')
+            ->where(['state' => 'paid'])
+            ->andWhere(['deleted_at' => null])
+            ->andWhere(['between', 'date', $from . ' 00:00:00', $to . ' 23:59:59']);
+
+        $hasType = false;
+        try {
+            $hasType = Yii::$app->db->getTableSchema('expenses_expenses', true)?->getColumn('type') !== null;
+        } catch (\Throwable $e) {
+            $hasType = false;
+        }
+
+        if (!$hasType) {
+            $out['employee'] = round((float) $query->sum('amount'), 2);
+            return $out;
+        }
+
+        $rows = $query
+            ->select(['type', 'currency_id', 'amount' => 'COALESCE(SUM(amount), 0)'])
+            ->groupBy(['type', 'currency_id'])
+            ->all();
+        foreach ($rows as $row) {
+            $type = (string) ($row['type'] ?? 'employee');
+            if (!array_key_exists($type, $out)) {
+                $out[$type] = 0.0;
+            }
+            $currencyId = $row['currency_id'] !== null ? (int) $row['currency_id'] : $baseIdr;
+            $out[$type] += $rates->toIdr((float) $row['amount'], $currencyId);
+        }
+
+        foreach ($out as $key => $value) {
+            $out[$key] = round($value, 2);
+        }
+
+        return $out;
     }
 
     /** Normalisasi rentang: default 12 bulan terakhir s/d hari ini. */

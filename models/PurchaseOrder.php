@@ -78,6 +78,27 @@ class PurchaseOrder extends BaseModel
         return true;
     }
 
+    /**
+     * Combobox Company di form mengirim 0 bila nama perusahaan tidak terdaftar.
+     * Ganti dengan perusahaan aktif user agar FK `company_id` tetap valid dan
+     * PO tetap bisa disimpan.
+     */
+    public function beforeValidate()
+    {
+        if (!parent::beforeValidate()) {
+            return false;
+        }
+
+        if ($this->hasAttribute('company_id') && (int) $this->getAttribute('company_id') === 0) {
+            $ids = Yii::$app->access?->activeCompanyIds() ?? [];
+            if ($ids !== []) {
+                $this->setAttribute('company_id', $ids[0]);
+            }
+        }
+
+        return true;
+    }
+
     public function getPartner()
     {
         return $this->hasOne(Partner::class, ['id' => 'partner_id']);

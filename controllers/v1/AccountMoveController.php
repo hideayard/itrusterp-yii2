@@ -23,7 +23,53 @@ class AccountMoveController extends ResourceController
             'post' => ['POST'],
             'reset-to-draft' => ['POST'],
             'register-payment' => ['POST'],
+            'reverse' => ['POST'],
+            'write-off' => ['POST'],
         ]);
+    }
+
+    /** Balik jurnal posted menjadi entri baru (debit/kredit tertukar). */
+    public function actionReverse($id)
+    {
+        $cfg = $this->cfg();
+        $this->authorize('update', $cfg);
+        $move = $this->findModel($cfg, $id);
+
+        $body = Yii::$app->request->getBodyParams();
+        $body = is_array($body) ? $body : [];
+
+        $result = (new AccountPoster())->reverse((int) $move->id, [
+            'date' => $body['date'] ?? null,
+        ]);
+
+        return [
+            'data' => $this->serialize($this->findModel($cfg, $id), $cfg, true),
+            'reversal' => $result,
+            'message' => 'Reversal entry created.',
+        ];
+    }
+
+    /** Hapuskan sisa piutang (invoice) atau utang (bill) lewat entri write-off. */
+    public function actionWriteOff($id)
+    {
+        $cfg = $this->cfg();
+        $this->authorize('update', $cfg);
+        $move = $this->findModel($cfg, $id);
+
+        $body = Yii::$app->request->getBodyParams();
+        $body = is_array($body) ? $body : [];
+        $direction = (string) ($body['direction'] ?? $this->defaultDirection($cfg));
+
+        $result = (new PaymentRegistrar())->writeOff($direction, (int) $move->id, [
+            'date' => $body['date'] ?? null,
+            'account_id' => isset($body['account_id']) && $body['account_id'] !== '' ? (int) $body['account_id'] : null,
+        ]);
+
+        return [
+            'data' => $this->serialize($this->findModel($cfg, $id), $cfg, true),
+            'writeoff' => $result,
+            'message' => 'Outstanding balance written off.',
+        ];
     }
 
     /**

@@ -3,9 +3,32 @@
 namespace app\models;
 
 use app\components\BaseModel;
+use app\components\ValidationException;
 
 class AccountMove extends BaseModel
 {
+    /** Jurnal posted tidak boleh dihapus; pakai reversal agar jejak audit tetap ada. */
+    public function delete()
+    {
+        $this->assertDeletable();
+
+        return parent::delete();
+    }
+
+    public function forceDelete()
+    {
+        $this->assertDeletable();
+
+        return parent::delete();
+    }
+
+    private function assertDeletable(): void
+    {
+        if ((string) $this->state === 'posted') {
+            throw new ValidationException([], 'Jurnal yang sudah diposting tidak bisa dihapus. Buat reversal untuk membatalkan.');
+        }
+    }
+
     public static function tableName(): string
     {
         return 'accounts_account_moves';

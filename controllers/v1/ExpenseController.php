@@ -3,7 +3,9 @@
 namespace app\controllers\v1;
 
 use Yii;
+use yii\db\Query;
 use yii\web\BadRequestHttpException;
+use app\components\AccountPoster;
 use app\components\ResourceController;
 use app\components\ValidationException;
 use app\components\FundService;
@@ -102,6 +104,20 @@ class ExpenseController extends ResourceController
             throw new ValidationException(['actual_amount' => ['Realisasi tidak boleh negatif.']]);
         }
 
+        // Resolusi akun sebelum status diubah: bila akun belum lengkap, jangan
+        // tandai pengeluaran lunas tanpa jurnal.
+        $expenseAccountId = $this->expenseAccountId($model);
+        $paymentJournal = $this->paymentJournal($model);
+        $cashAccountId = $paymentJournal !== null ? $this->cashAccountId($paymentJournal) : null;
+        if ($actual > 0) {
+            if ($expenseAccountId === null) {
+                throw new ValidationException(['account_id' => ['Akun beban pengeluaran belum diisi dan akun beban default tidak ditemukan.']]);
+            }
+            if ($paymentJournal === null || $cashAccountId === null) {
+                throw new ValidationException([], 'Jurnal bank/kas dengan akun kas default belum tersedia untuk posting pengeluaran.');
+            }
+        }
+
         $settle = (new FundService())->settleExpense($committed, $actual, $requestId, [
             'date' => $model->date ?: gmdate('Y-m-d'),
             'description' => 'Realisasi pengeluaran ' . ($model->reference ?: ('#' . $model->id)),
@@ -118,8 +134,19 @@ class ExpenseController extends ResourceController
         $model->state = Expense::STATE_PAID;
         $model->paid_at = gmdate('Y-m-d H:i:s');
         $model->settled_at = gmdate('Y-m-d H:i:s');
-        if (!$model->save()) {
-            throw new ValidationException($model->getErrors());
+
+        $transaction = Yii::$app->db->beginTransaction();
+        try {
+            if (!$model->save()) {
+                throw new ValidationException($model->getErrors());
+            }
+            if ($actual > 0) {
+                $this->postExpenseJournal($model, $expenseAccountId, $paymentJournal, $cashAccountId, $actual, $body);
+            }
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            $transaction->rollBack();
+            throw $e;
         }
 
         return [
@@ -210,6 +237,115 @@ class ExpenseController extends ResourceController
             'data' => $this->serialize($model, $cfg, true),
             'message' => $message,
         ];
+    }
+
+    /** Akun beban: akun pengeluaran → akun kategori → akun beban default. */
+    private function expenseAccountId(Expense $m): ?int
+    {
+        if (!empty($m->account_id)) {
+            return (int) $m->account_id;
+        }
+        if (!empty($m->category_id)) {
+            $accountId = (new Query())->from('expenses_categories')->select('account_id')->where(['id' => (int) $m->category_id])->scalar();
+            if ($accountId !== false && $accountId !== null) {
+                return (int) $accountId;
+            }
+        }
+        $accountId = (new Query())->from('accounts_accounts')->where(['account_type' => 'expense'])->select('id')->orderBy(['id' => SORT_ASC])->scalar();
+
+        return $accountId === false || $accountId === null ? null : (int) $accountId;
+    }
+
+    /** Jurnal pembayaran: jurnal pengeluaran (bila punya akun kas) → jurnal bank/kas. */
+    private function paymentJournal(Expense $m): ?array
+    {
+        if (!empty($m->journal_id)) {
+            $journal = (new Query())->from('accounts_journals')->where(['id' => (int) $m->journal_id])->one();
+            if ($journal && !empty($journal['default_account_id'])) {
+                return $journal;
+            }
+        }
+
+        $journal = (new Query())
+            ->from('accounts_journals')
+            ->where(['in', 'type', ['bank', 'cash']])
+            ->andWhere(['not', ['default_account_id' => null]])
+            ->andWhere(['or', ['company_id' => $m->company_id], ['company_id' => null]])
+            ->orderBy(['id' => SORT_ASC])
+            ->one();
+        if ($journal) {
+            return $journal;
+        }
+
+        $journal = (new Query())
+            ->from('accounts_journals')
+            ->where(['in', 'type', ['bank', 'cash']])
+            ->orderBy(['id' => SORT_ASC])
+            ->one();
+
+        return $journal ?: null;
+    }
+
+    private function cashAccountId(array $journal): ?int
+    {
+        if (!empty($journal['default_account_id'])) {
+            $exists = (new Query())->from('accounts_accounts')->where(['id' => (int) $journal['default_account_id']])->exists();
+            if ($exists) {
+                return (int) $journal['default_account_id'];
+            }
+        }
+        $accountId = (new Query())->from('accounts_accounts')->where(['account_type' => 'asset_cash'])->select('id')->orderBy(['id' => SORT_ASC])->scalar();
+
+        return $accountId === false || $accountId === null ? null : (int) $accountId;
+    }
+
+    /** Posting Dr Beban / Cr Kas-Bank; idempoten per pengeluaran lewat referensi EXP/<id>. */
+    private function postExpenseJournal(Expense $model, int $expenseAccountId, array $journal, int $cashAccountId, float $amount, array $body): void
+    {
+        $reference = 'EXP/' . $model->id;
+        $exists = (new Query())
+            ->from('accounts_account_moves')
+            ->where(['reference' => $reference])
+            ->andWhere(['!=', 'state', 'cancel'])
+            ->exists();
+        if ($exists) {
+            return;
+        }
+
+        $date = $this->normalizeDate($body['date'] ?? null) ?? ($model->date ?: date('Y-m-d'));
+        $label = $model->reference ?: ('#' . $model->id);
+
+        (new AccountPoster())->createEntry([
+            'journal_id' => (int) $journal['id'],
+            'company_id' => $model->company_id !== null ? (int) $model->company_id : null,
+            'currency_id' => $model->currency_id !== null ? (int) $model->currency_id : null,
+            'date' => $date,
+            'reference' => $reference,
+            'move_type' => 'entry',
+        ], [
+            [
+                'account_id' => $expenseAccountId,
+                'debit' => $amount,
+                'name' => 'Pengeluaran ' . $label . ' — ' . $model->name,
+            ],
+            [
+                'account_id' => $cashAccountId,
+                'credit' => $amount,
+                'name' => 'Pembayaran ' . $label,
+            ],
+        ]);
+    }
+
+    private function normalizeDate($value): ?string
+    {
+        $value = trim((string) ($value ?? ''));
+        if ($value === '') {
+            return null;
+        }
+        $value = substr($value, 0, 10);
+        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+
+        return $date !== false && $date->format('Y-m-d') === $value ? $value : null;
     }
 
     /** @return array<string,mixed> */

@@ -932,3 +932,29 @@ Poin yang paling sering bikin gagal:
 - `.env` dimuat otomatis oleh `web/index.php`, jadi tidak perlu menyetel env di Nginx/PHP-FPM.
 - Set `YII_ENV=prod` di produksi agar `YII_DEBUG` mati (stack trace tidak bocor ke klien).
 - `runtime/` dan `web/assets/` harus writable oleh user web server.
+
+## 19. JWS TV Snapshot API
+
+Endpoint untuk sinkronisasi snapshot TV masjid (JWS TV Astro):
+
+| Method | Path | Auth | Keterangan |
+|---|---|---|---|
+| `GET` | `/admin/api/v1/jws-tv/snapshot` | publik | Snapshot terakhir; `{data, version, updated_at}` (`data` null bila belum ada). |
+| `PUT` / `POST` | `/admin/api/v1/jws-tv/snapshot` | Bearer token | Simpan/update snapshot. Body: snapshot JSON langsung, atau `{data, version}`. |
+
+Token memakai env **`JWS_TV_API_TOKEN`** di `.env` (header `Authorization: Bearer ...` atau
+`X-JWS-Token`). Bila token kosong, GET tetap jalan tetapi PUT/POST mengembalikan `503`.
+Payload disimpan di tabel `jws_tv_snapshots` (dibuat otomatis; migration tersedia di
+`docker/mysql/migrate-jws-tv.sql`).
+
+Contoh server JWS Astro (`/etc/jws-tv.env` atau `.env`):
+
+```env
+JWS_API_URL=https://api.rimondaglobaldigital.com/
+JWS_TV_API_PATH=admin/api/v1/jws-tv/snapshot
+JWS_API_TOKEN=token-yang-sama-dengan-JWS_TV_API_TOKEN
+JWS_TV_SYNC_MODE=local
+```
+
+Mode sinkronisasi JWS Astro: `local` (hanya cache lokal), `push` (kirim snapshot lokal ke endpoint
+ini), atau `upstream` (ambil snapshot dari endpoint ini bila tersedia, fallback ke data lokal).

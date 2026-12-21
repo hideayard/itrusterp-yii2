@@ -282,14 +282,17 @@ Migrasi yang tersedia di `docker/mysql/`:
 | `migrate-assets.sql` | tabel modul Aset (`assets_categories`, `assets_assets`) + seed kategori bergerak/tidak bergerak |
 | `migrate-funds.sql` | tabel modul Dana (`funds_accounts`, `funds_transactions`, `funds_requests`) + seed dana accounting/kas |
 | `migrate-expense-planning.sql` | kolom perencanaan/realisasi di `expenses_expenses` (`actual_amount`, `fund_committed_amount`, `returned_amount`, `fund_request_id`, `settled_at`) |
+| `migrate-expense-type.sql` | kolom `type` di `expenses_expenses` (`employee` = harian/karyawan, `asset_repair` = perbaikan aset) — dipakai filter & dashboard |
+| `migrate-user-settings.sql` | tabel `user_settings` (tema & modul tersembunyi per pengguna) untuk `/settings` |
+| `migrate-module-plugins.sql` | baris `plugins` untuk modul yang belum ada (expenses, payroll, funds, assets, chatter, system, master) agar aktif/nonaktif modul di `/settings` tersambung ke `plugins.is_active` |
 | `migrate-journal-soft-delete.sql` | kolom `deleted_at` pada tabel jurnal (`accounts_account_move_lines`, `accounts_account_moves`, `accounts_journals`) |
 
 > **Kalau `/expenses` di frontend menjawab `500 Server Error`** di server: kolom
 > perencanaan/realisasi (`actual_amount`, `fund_committed_amount`, `returned_amount`,
-> `fund_request_id`, `settled_at`) belum ada. Jalankan
+> `fund_request_id`, `settled_at`) atau kolom `type` belum ada. Jalankan
 > `bash scripts/sync-update.sh --no-build` — migrasi `migrate-expense-planning.sql`
-> akan menambahkannya (aman diulang). Pastikan juga `migrate-expenses.sql` dan
-> `migrate-funds.sql` sudah diterapkan, lalu rebuild API dengan
+> dan `migrate-expense-type.sql` akan menambahkannya (aman diulang). Pastikan juga
+> `migrate-expenses.sql` dan `migrate-funds.sql` sudah diterapkan, lalu rebuild API dengan
 > `docker compose up -d --build` agar kode PHP baru dipakai.
 
 > **Kalau `/accounting/cashflow` (atau dashboard Accounting) menjawab
@@ -631,6 +634,14 @@ docker exec -i itrust-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$
 # 5) kolom perencanaan/realisasi expenses sudah ada (harus muncul 5 baris)
 docker exec -i itrust-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE" -e \
   "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=\"expenses_expenses\" AND COLUMN_NAME IN (\"actual_amount\",\"fund_committed_amount\",\"returned_amount\",\"fund_request_id\",\"settled_at\");"'
+
+# 6) kolom jenis pengeluaran sudah ada (harus muncul 1 baris: type)
+docker exec -i itrust-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE" -e \
+  "SELECT COLUMN_NAME, COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=\"expenses_expenses\" AND COLUMN_NAME=\"type\";"'
+
+# 7) tabel pengaturan per-user sudah ada
+docker exec -i itrust-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE" -e \
+  "SHOW TABLES LIKE \"user_settings\";"'
 ```
 
 Cek lewat API (token dari login):
@@ -644,6 +655,23 @@ curl -s -H "Authorization: Bearer $TOKEN" \
   "http://localhost:8888/admin/api/v1/payroll/payslips?per_page=1" | head -c 200
 curl -s -H "Authorization: Bearer $TOKEN" \
   "http://localhost:8888/admin/api/v1/expenses/expenses?per_page=1" | head -c 200
+
+# Dashboard akuntansi: pastikan ada kunci "monthly", "highlights", "cost_expenses"
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8888/admin/api/v1/accounting/dashboard?granularity=monthly" \
+  | grep -o '"monthly"\|"highlights"\|"cost_expenses"' | sort -u
+
+# Daftar perusahaan untuk dropdown Company (harus ada "id" dan "name")
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8888/admin/api/v1/support/companies" | head -c 200
+
+# Pengaturan per-user (harus {"data":{"theme":"ocean","hidden_modules":[]}})
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8888/admin/api/v1/me/settings" | head -c 200
+
+# Status plugin untuk sidebar/settings (harus {"data":[{"id":..,"name":"accounting","is_active":true...}]})
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8888/admin/api/v1/me/plugins" | head -c 200
 ```
 
 ### 11.4 Kalau ada yang gagal
@@ -656,7 +684,12 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | `403 This action is unauthorized` | Izin belum di-seed → `docker exec itrust-api php scripts/seed-resource-permissions.php --yes` |
 | Halaman Astro masih tampilan lama | `npm run build` lalu restart `npm run start:dev` (server menyajikan `dist/`, bukan `src/`) |
 | `/accounting/cashflow` → `500 Server Error` | Kolom `deleted_at` tabel jurnal belum ada → `bash scripts/sync-update.sh --no-build`, lalu rebuild API |
-| `/expenses` → `500 Server Error` (lokal normal) | Kolom perencanaan/realisasi belum ada di server → `bash scripts/sync-update.sh` (jalankan migrasi + rebuild) |
+| `/expenses` → `500 Server Error` (lokal normal) | Kolom perencanaan/realisasi atau `type` belum ada di server → `bash scripts/sync-update.sh` (jalankan migrasi + rebuild) |
+| Dashboard Accounting tidak menampilkan kartu penghasilan bulanan/saldo berjalan | API belum di-rebuild dengan kode baru → `docker compose up -d --build`, lalu muat ulang halaman |
+| Filter jenis pengeluaran kosong / error `Unknown column 'type'` | Migrasi `migrate-expense-type.sql` belum jalan → `bash scripts/sync-update.sh --no-build` |
+| Dropdown Company kosong / hanya muncul "Perusahaan #1" | Endpoint `/support/companies` belum ada di server → `docker compose up -d --build` (tanpa migrasi) |
+| Pengaturan tema/modul tidak tersimpan (kembali ke default) | Tabel `user_settings` atau endpoint `/me/settings` belum ada → `bash scripts/sync-update.sh` (migrasi + rebuild) |
+| Toggle plugin di `/settings` gagal / sidebar tidak berubah saat plugin dinonaktifkan | Rebuild API (endpoint `/me/plugins` + migrasi `migrate-module-plugins.sql`) → `bash scripts/sync-update.sh`, lalu restart Astro |
 | API `500` tanpa pesan | `docker exec itrust-api tail -50 runtime/logs/app.log` (atau grep `ref` dari pesan klien) |
 | Error tidak masuk ke Telegram | (Docker) variabel harus di `docker/env/api.env`, bukan `.env`; cek `docker exec itrust-api sh -c 'echo $AUREUS_TELEGRAM_BOT_TOKEN'` lalu `docker compose up -d` |
 

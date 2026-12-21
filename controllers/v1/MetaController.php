@@ -72,6 +72,88 @@ class MetaController extends ApiController
     }
 
     /**
+     * Daftar perusahaan yang boleh diakses user (untuk dropdown Company).
+     *
+     * GET /support/companies
+     * Response: {"data":[{"id":1,"name":"My Company","active":true}, ...]}
+     *
+     * Cukup autentikasi (tanpa izin Spatie khusus) karena hanya dipakai sebagai
+     * pilihan referensi; tetap dibatasi ke perusahaan yang diizinkan untuk user.
+     * Perusahaan aktif milik user diletakkan paling depan.
+     */
+    public function actionCompanies()
+    {
+        $access = Yii::$app->access;
+        $allowed = $access->allowedCompanyIds();
+        $active = $access->activeCompanyIds();
+
+        $query = (new \yii\db\Query())
+            ->from('companies')
+            ->select(['id', 'name'])
+            ->where(['is_active' => 1])
+            ->andWhere(['deleted_at' => null]);
+
+        if ($allowed !== []) {
+            $query->andWhere(['in', 'id', $allowed]);
+        } else {
+            // Tidak ada izin perusahaan eksplisit: tampilkan default user bila ada.
+            $defaultId = (int) ($access->user()?->default_company_id ?? 0);
+            if ($defaultId > 0) {
+                $query->andWhere(['id' => $defaultId]);
+            } else {
+                $query->andWhere('0=1');
+            }
+        }
+
+        $rows = $query->all();
+        usort($rows, static function (array $a, array $b) use ($active): int {
+            $aActive = in_array((int) $a['id'], $active, true);
+            $bActive = in_array((int) $b['id'], $active, true);
+            if ($aActive !== $bActive) {
+                return $aActive ? -1 : 1;
+            }
+            return strcasecmp((string) $a['name'], (string) $b['name']);
+        });
+
+        return [
+            'data' => array_map(static fn (array $row): array => [
+                'id' => (int) $row['id'],
+                'name' => (string) $row['name'],
+                'active' => in_array((int) $row['id'], $active, true),
+            ], $rows),
+        ];
+    }
+
+    /**
+     * Daftar status plugin untuk sidebar/ pengaturan (semua user login).
+     *
+     * GET /me/plugins
+     * Response: {"data":[{"id":1,"name":"accounting","is_active":true,...}]}
+     */
+    public function actionPlugins()
+    {
+        try {
+            $rows = (new \yii\db\Query())
+                ->from('plugins')
+                ->select(['id', 'name', 'summary', 'is_active', 'is_installed', 'sort'])
+                ->orderBy(['sort' => SORT_ASC, 'name' => SORT_ASC])
+                ->all();
+        } catch (\Throwable $e) {
+            $rows = [];
+        }
+
+        return [
+            'data' => array_map(static fn (array $row): array => [
+                'id' => (int) $row['id'],
+                'name' => (string) $row['name'],
+                'summary' => $row['summary'],
+                'is_active' => (bool) $row['is_active'],
+                'is_installed' => (bool) $row['is_installed'],
+            ], $rows),
+        ];
+    }
+
+    /**
      * Hitung total baris beberapa resource dalam SATU request.
      * Dipakai dashboard supaya tidak menembak puluhan request (di API lokal
      * Apache mengantre dan halaman jadi lambat).

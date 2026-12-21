@@ -84,7 +84,19 @@ class PaymentRegistrar
         $methodLine = $this->paymentMethodLine($journal['id'], $isInbound);
         $outstandingAccountId = $this->outstandingAccount($journal, $isInbound);
 
-        $date = $opts['date'] ?? date('Y-m-d');
+        $date = $this->normalizeDate($opts['date'] ?? null) ?? date('Y-m-d');
+        $paymentName = AccountPoster::nextMoveName(
+            (int) $journal['id'],
+            (string) ($journal['code'] ?? 'PAY'),
+            $date,
+            $move['company_id'] !== null ? (int) $move['company_id'] : null,
+        );
+        $newResidual = round($residual - round($amount, 4), 4);
+        if ($newResidual < 0) {
+            $newResidual = 0;
+        }
+        $fullyPaid = $newResidual <= 0.00001;
+        $paymentState = $fullyPaid ? 'paid' : 'partial';
         $now = date('Y-m-d H:i:s');
 
         $transaction = $db->beginTransaction();
@@ -96,7 +108,7 @@ class PaymentRegistrar
                 'partner_id' => $partnerId,
                 'currency_id' => $currencyId,
                 'creator_id' => Yii::$app->access?->currentUserId(),
-                'name' => $this->nextPaymentName((int) $journal['id'], (string) ($journal['code'] ?? 'PAY')),
+                'name' => $paymentName,
                 'reference' => $opts['reference'] ?? null,
                 'state' => 'posted',
                 'move_type' => 'entry',
@@ -165,7 +177,7 @@ class PaymentRegistrar
                 'outstanding_account_id' => $outstandingAccountId,
                 'destination_account_id' => $counterAccountId,
                 'creator_id' => Yii::$app->access?->currentUserId(),
-                'name' => $this->nextPaymentName((int) $journal['id'], (string) ($journal['code'] ?? 'PAY')),
+                'name' => $paymentName,
                 'state' => 'posted',
                 'payment_type' => $isInbound ? 'inbound' : 'outbound',
                 'partner_type' => $isInbound ? 'customer' : 'supplier',
@@ -207,18 +219,14 @@ class PaymentRegistrar
                 'updated_at' => $now,
             ])->execute();
 
-            // amount_residual pada kedua baris berkurang sebesar yang dibayar.
+            // Sisa piutang/utang pada baris term turun sesuai yang dibayar.
+            // Baris baru dianggap reconciled setelah lunas — pembayaran sebagian
+            // berikutnya masih harus merekonsiliasi baris yang sama.
             $db->createCommand()->update('accounts_account_move_lines',
-                ['amount_residual' => 0, 'reconciled' => 1],
+                ['amount_residual' => $newResidual, 'reconciled' => $fullyPaid ? 1 : 0],
                 ['id' => $invoiceTermLineId])->execute();
 
             // --- 4. Perbarui status invoice/tagihan ------------------------
-            $newResidual = round($residual - round($amount, 4), 4);
-            if ($newResidual < 0) {
-                $newResidual = 0;
-            }
-            $paymentState = $newResidual <= 0.00001 ? 'paid' : 'partial';
-
             $db->createCommand()->update('accounts_account_moves', [
                 'amount_residual' => $newResidual,
                 'amount_residual_signed' => $newResidual,
@@ -248,6 +256,174 @@ class PaymentRegistrar
             'payment_state' => $paymentState,
             'amount_residual' => $newResidual,
         ];
+    }
+
+    /**
+     * Hapuskan (write-off) sisa piutang penjualan atau sisa utang pembelian.
+     *
+     * Piutang tak tertagih: Dr Beban write-off / Cr Piutang.
+     * Utang yang dihapuskan: Dr Utang / Cr Pendapatan lain-lain.
+     * Entri jurnal dibuat lewat AccountPoster::createEntry lalu direkonsiliasi
+     * ke baris piutang/utang dokumen sehingga saldo kontrol ikut bersih.
+     */
+    public function writeOff(string $direction, int $moveId, array $opts = []): array
+    {
+        $direction = $direction === 'outbound' ? 'outbound' : 'inbound';
+        $isInbound = $direction === 'inbound';
+        $db = Yii::$app->db;
+        $move = $this->move($moveId);
+
+        $expectedTypes = $isInbound ? ['out_invoice'] : ['in_invoice'];
+        if (!in_array((string) $move['move_type'], $expectedTypes, true)) {
+            throw new ValidationException([], $isInbound
+                ? 'Only customer invoices can be written off as bad debt.'
+                : 'Only vendor bills can be written off.');
+        }
+        if ((string) $move['state'] !== 'posted') {
+            throw new ValidationException([], 'Only posted documents can be written off.');
+        }
+        $residual = round((float) $move['amount_residual'], 4);
+        if ($residual <= 0.00001) {
+            throw new ValidationException([], 'This document has no outstanding balance.');
+        }
+
+        $counterAccountId = $this->counterAccount($move, $isInbound);
+        if ($counterAccountId === null) {
+            throw new ValidationException([], $isInbound ? 'No receivable account is available.' : 'No payable account is available.');
+        }
+        $termLineId = $this->invoiceTermLineId($moveId);
+        if ($termLineId === null) {
+            throw new ValidationException([], 'The document has no receivable/payable line to reconcile.');
+        }
+
+        $writeOffAccountId = isset($opts['account_id']) && $opts['account_id'] !== null && $opts['account_id'] !== ''
+            ? (int) $opts['account_id']
+            : $this->writeOffAccount($isInbound);
+        if ($writeOffAccountId === null) {
+            throw new ValidationException([], 'No write-off account is available. Configure an expense/income account first.');
+        }
+
+        $journal = (new Query())->from('accounts_journals')->where(['type' => 'general'])->orderBy(['id' => SORT_ASC])->one()
+            ?? $this->paymentJournal($move);
+        $currencyId = $move['currency_id'] !== null ? (int) $move['currency_id'] : (int) ($journal['currency_id'] ?? 0);
+        if ($currencyId <= 0) {
+            throw new ValidationException([], 'The document has no currency.');
+        }
+        $date = $this->normalizeDate($opts['date'] ?? null) ?? date('Y-m-d');
+        $partnerId = $move['partner_id'] !== null ? (int) $move['partner_id'] : null;
+        $label = 'Write-off ' . (string) ($move['name'] ?? ('#' . $moveId));
+
+        $lines = $isInbound
+            ? [
+                ['account_id' => $writeOffAccountId, 'debit' => $residual, 'name' => $label, 'partner_id' => $partnerId],
+                ['account_id' => $counterAccountId, 'credit' => $residual, 'name' => $move['name'] ?? $label, 'partner_id' => $partnerId, 'display_type' => 'payment_term'],
+            ]
+            : [
+                ['account_id' => $counterAccountId, 'debit' => $residual, 'name' => $move['name'] ?? $label, 'partner_id' => $partnerId, 'display_type' => 'payment_term'],
+                ['account_id' => $writeOffAccountId, 'credit' => $residual, 'name' => $label, 'partner_id' => $partnerId],
+            ];
+
+        $now = date('Y-m-d H:i:s');
+        $transaction = $db->beginTransaction();
+        try {
+            $entry = (new AccountPoster())->createEntry([
+                'journal_id' => (int) $journal['id'],
+                'company_id' => $move['company_id'] !== null ? (int) $move['company_id'] : null,
+                'currency_id' => $currencyId,
+                'partner_id' => $partnerId,
+                'date' => $date,
+                'reference' => $label,
+                'move_type' => 'entry',
+            ], $lines);
+
+            $entryDebitLineId = $entry['line_ids'][0];
+            $entryCreditLineId = $entry['line_ids'][1];
+            $debitLineId = $isInbound ? $termLineId : $entryDebitLineId;
+            $creditLineId = $isInbound ? $entryCreditLineId : $termLineId;
+
+            $db->createCommand()->insert('accounts_partial_reconciles', [
+                'debit_move_id' => $debitLineId,
+                'credit_move_id' => $creditLineId,
+                'company_id' => $move['company_id'],
+                'creator_id' => Yii::$app->access?->currentUserId(),
+                'amount' => $residual,
+                'debit_amount_currency' => $residual,
+                'credit_amount_currency' => $residual,
+                'max_date' => $date,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ])->execute();
+
+            $db->createCommand()->update('accounts_account_move_lines', [
+                'amount_residual' => 0,
+                'reconciled' => 1,
+            ], ['id' => $termLineId])->execute();
+
+            $db->createCommand()->update('accounts_account_moves', [
+                'amount_residual' => 0,
+                'amount_residual_signed' => 0,
+                'payment_state' => 'paid',
+                'updated_at' => $now,
+            ], ['id' => $moveId])->execute();
+
+            $this->syncOrderPaymentStatus($move, 'paid');
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            $transaction->rollBack();
+            throw $e;
+        }
+
+        return [
+            'move_id' => $entry['move_id'],
+            'name' => $entry['name'],
+            'invoice_id' => $moveId,
+            'amount' => $residual,
+            'payment_state' => 'paid',
+            'amount_residual' => 0,
+        ];
+    }
+
+    /** Akun lawan write-off: beban (piutang) atau pendapatan lain (utang). */
+    private function writeOffAccount(bool $isInbound): ?int
+    {
+        $types = $isInbound ? ['expense', 'expense_direct_cost'] : ['income_other', 'income'];
+        $keywords = $isInbound
+            ? ['%write%off%', '%bad debt%', '%piutang tak%', '%tidak tertagih%']
+            : ['%write%off%', '%lain-lain%', '%other income%'];
+
+        foreach ($keywords as $keyword) {
+            $id = (new Query())
+                ->from('accounts_accounts')
+                ->where(['in', 'account_type', $types])
+                ->andWhere(['like', 'name', $keyword])
+                ->select('id')
+                ->orderBy(['id' => SORT_ASC])
+                ->scalar();
+            if ($id !== false && $id !== null) {
+                return (int) $id;
+            }
+        }
+
+        $id = (new Query())
+            ->from('accounts_accounts')
+            ->where(['in', 'account_type', $types])
+            ->select('id')
+            ->orderBy(['id' => SORT_ASC])
+            ->scalar();
+
+        return $id === false || $id === null ? null : (int) $id;
+    }
+
+    private function normalizeDate($value): ?string
+    {
+        $value = trim((string) ($value ?? ''));
+        if ($value === '') {
+            return null;
+        }
+        $value = substr($value, 0, 10);
+        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+
+        return $date !== false && $date->format('Y-m-d') === $value ? $value : null;
     }
 
     /** Kirim hasil pembayaran ke order sumber (bila invoice dibuat dari order). */
@@ -401,10 +577,4 @@ class PaymentRegistrar
         return $line ?: null;
     }
 
-    private function nextPaymentName(int $journalId, string $code): string
-    {
-        $count = (int) (new Query())->from('accounts_account_moves')->where(['journal_id' => $journalId])->count();
-
-        return sprintf('%s/%s/%05d', $code, date('Y'), $count + 1);
-    }
 }

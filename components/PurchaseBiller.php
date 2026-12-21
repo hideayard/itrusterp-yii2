@@ -64,7 +64,7 @@ class PurchaseBiller
                 'invoice_payment_term_id' => $order->payment_term_id,
                 'fiscal_position_id' => $order->fiscal_position_id,
                 'creator_id' => Yii::$app->access?->currentUserId(),
-                'name' => $this->nextMoveName((int) $journal['id'], (string) $journal['code']),
+                'name' => AccountPoster::nextMoveName((int) $journal['id'], (string) ($journal['code'] ?? ''), $date, $order->company_id !== null ? (int) $order->company_id : null),
                 'state' => 'draft',
                 'payment_state' => 'not_paid',
                 'date' => $date,
@@ -203,10 +203,4 @@ class PurchaseBiller
         return $rate;
     }
 
-    private function nextMoveName(int $journalId, string $code): string
-    {
-        $count = (int) (new Query())->from('accounts_account_moves')->where(['journal_id' => $journalId])->count();
-
-        return sprintf('%s/%s/%05d', $code, date('Y'), $count + 1);
-    }
 }
