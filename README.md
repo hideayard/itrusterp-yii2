@@ -122,6 +122,10 @@ Semua di bawah prefix `/admin/api/v1` (sama persis dengan `routes/api.php` tiap 
 | Packagings | full CRUD `products/packagings` | tidak |
 | Price lists | full CRUD `products/price-lists` (payload `items` ikut) | tidak |
 | Sales orders | full CRUD `sales/orders` (payload `lines` & `sales_order_tags`) + `POST {id}/confirm`, `{id}/cancel`, `{id}/set-as-quotation`, `{id}/toggle-lock`, **`{id}/invoice`**; `GET {id}/invoices` | ya |
+| **Database Customer/Vendor** | `GET database/customers` · `database/vendors` — ringkasan omzet/total belanja, laba, piutang/hutang, jatuh tempo; filter `q`, `sort` (abjad/omzet/laba/piutang/jatuh_tempo), `from`, `to`. CRUD lewat `partners/partners` (field `contact_text`, `nitku`, `tax_id`, `street1`, `comment`, `customer_rank`/`supplier_rank`) | baru |
+| **Database Proyek** | `projects/projects` kini punya field `code`, `contract_value`, `budget_amount` (dipakai halaman `/database/proyek`) | baru |
+| **Penjualan langsung** | `GET sales/entries` (+ `/{id}` + `journal_lines`), `POST sales/entries` (jurnal `out_invoice` posted, stok+HPP, piutang, customer baru) | baru |
+| **Pembelian langsung** | `GET purchases/entries` (+ `/{id}` + `journal_lines`), `POST purchases/entries` (jurnal `in_invoice` posted, persediaan/aset tetap, HPP rata-rata, vendor, hutang) | baru |
 | Sales order lines | `GET .../sales/orders/{order_id}/lines` dan `/{id}` (read-only) | tidak |
 | Sales order invoices | `GET .../sales/orders/{order_id}/invoices` (read-only, dari `accounts_account_moves`) | — |
 | Sales order deliveries | `GET .../sales/orders/{order_id}/deliveries` (read-only, dari `inventories_operations`) | — |
@@ -151,7 +155,11 @@ Semua di bawah prefix `/admin/api/v1` (sama persis dengan `routes/api.php` tiap 
 | Incoterms | full CRUD `accounts/incoterms` (+ restore/force) | ya |
 | Fiscal positions | full CRUD `accounts/fiscal-positions` | tidak |
 | Cash roundings | full CRUD `accounts/cash-roundings` | tidak |
-| Accounting documents | `GET accounts/invoices` · `bills` · `credit-notes` · `refunds` (+ `/{id}`, include `lines`); posting: `POST accounts/invoices/{id}/post` · `{id}/reset-to-draft`, `POST accounts/bills/{id}/post` · `{id}/reset-to-draft` | tidak |
+| Accounting documents | `GET accounts/invoices` · `bills` · `credit-notes` · `refunds` (+ `/{id}`, include `lines`); posting: `POST accounts/invoices/{id}/post` · `{id}/reset-to-draft`, `POST accounts/bills/{id}/post` · `{id}/reset-to-draft`; pembayaran: `POST accounts/invoices/{id}/register-payment` · `reverse` · `write-off` (juga `accounts/bills/...`) | tidak |
+| Accounting reports | `GET accounting/reports?from=&to=` — laba rugi, neraca + cek seimbang, perubahan ekuitas, rasio, diagnostik jurnal | baru |
+| Accounting cashflow | `GET accounting/cashflow` · `accounts` · `entries`; dashboard: `GET accounting/dashboard` | ya |
+| **Expenses / Pengeluaran langsung** | full CRUD `expenses/categories` · `expenses/expenses`; `POST expenses/expenses/direct` (kategori operasional/pajak/prive/pinjaman, multi rekening, hutang, jurnal posted, expense `paid`); transisi `{id}/submit` · `approve` · `reject` · `pay` · `cancel` · `draft`; `GET expenses/expenses/{id}` menyertakan `journal_lines` | baru |
+| **Aset & penyusutan** | CRUD `assets/categories` · `assets/assets`; `POST assets/assets/depreciate` (`period: YYYY-MM`) — jurnal penyusutan bulanan idempoten | baru |
 | Projects | full CRUD `projects/projects` (payload `tags`) (+ restore/force) | ya |
 | Project tasks | full CRUD `projects/tasks` (payload `users`, `tags`) (+ restore/force) | ya |
 | Project stages | full CRUD `projects/project-stages` (+ restore/force) | ya |
@@ -208,6 +216,12 @@ Semua di bawah prefix `/admin/api/v1` (sama persis dengan `routes/api.php` tiap 
 | Skills | `GET employees/skills` (+ `/{id}`), read-only | ya |
 | Skill levels | `GET employees/skill-levels` (+ `/{id}`), read-only | ya |
 | Employee skills | full CRUD `employees/employee-skills` (+ restore/force) | ya |
+
+**Migrasi modul transaksi langsung & akuntansi** (idempoten, dijalankan `scripts/sync-update.sh`):
+- `docker/mysql/migrate-purchase-entries.sql` — tabel `purchases_entries` + items, kolom `assets_assets.useful_life_months`.
+- `docker/mysql/migrate-sales-expense-direct.sql` — tabel `sales_entries` + items, kolom `expenses_expenses.partner_id/employee_name/move_id/due_date`.
+- `docker/mysql/migrate-database-master.sql` — `partners_partners.nitku/contact_text`, `projects_projects.code/contract_value/budget_amount`, backfill `customer_rank`/`supplier_rank` dari transaksi lama.
+- Service: `SalesEntryService`, `PurchaseEntryService`, `DirectExpenseService`, `AccountPoster`, `PaymentRegistrar`, `AssetDepreciationService`; `DatabaseController` untuk ringkasan Customer/Vendor.
 
 ## 6. Parameter Query (list)
 

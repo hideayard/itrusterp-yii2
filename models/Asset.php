@@ -79,7 +79,7 @@ class Asset extends BaseModel
             'id', 'name', 'code', 'serial_number', 'category_id', 'partner_id',
             'company_id', 'currency_id', 'state', 'location', 'description',
             'acquisition_date', 'acquisition_cost', 'salvage_value',
-            'accumulated_depreciation', 'disposed_at', 'creator_id',
+            'accumulated_depreciation', 'useful_life_months', 'disposed_at', 'creator_id',
             'created_at', 'updated_at', 'deleted_at',
         ];
     }
@@ -90,6 +90,7 @@ class Asset extends BaseModel
             'acquisition_cost' => 'float',
             'salvage_value' => 'float',
             'accumulated_depreciation' => 'float',
+            'useful_life_months' => 'int',
             'acquisition_date' => 'date',
             'disposed_at' => 'date',
             'created_at' => 'iso',
@@ -134,6 +135,7 @@ class Asset extends BaseModel
             'acquisition_cost' => ['number', 'min_num:0'],
             'salvage_value' => ['number', 'min_num:0'],
             'accumulated_depreciation' => ['number', 'min_num:0'],
+            'useful_life_months' => ['integer', 'min_num:0'],
             'disposed_at' => ['date'],
         ];
     }

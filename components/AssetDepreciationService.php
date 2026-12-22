@@ -48,6 +48,7 @@ class AssetDepreciationService
             ->select([
                 'a.id', 'a.name', 'a.company_id', 'a.currency_id', 'a.acquisition_date',
                 'a.acquisition_cost', 'a.salvage_value', 'a.accumulated_depreciation',
+                'asset_useful_life_months' => 'a.useful_life_months',
                 'category_depreciation_account_id' => 'c.account_depreciation_id',
                 'useful_life_months' => 'c.useful_life_months',
             ])
@@ -83,7 +84,8 @@ class AssetDepreciationService
                 $cost = (float) $asset['acquisition_cost'];
                 $salvage = (float) $asset['salvage_value'];
                 $accumulated = (float) $asset['accumulated_depreciation'];
-                $life = max(1, (int) $asset['useful_life_months']);
+                $assetLife = (int) ($asset['asset_useful_life_months'] ?? 0);
+                $life = max(1, $assetLife > 0 ? $assetLife : (int) $asset['useful_life_months']);
 
                 $depreciable = round($cost - $salvage, 2);
                 $remaining = round($depreciable - $accumulated, 2);

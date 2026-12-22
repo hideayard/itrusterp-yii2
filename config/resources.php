@@ -26,7 +26,9 @@ use app\models\SalesOrder;
 use app\models\SalesOrderLine;
 use app\models\SalesTag;
 use app\models\PurchaseAgreement;
+use app\models\PurchaseEntry;
 use app\models\PurchaseOrder;
+use app\models\SalesEntry;
 use app\models\PurchaseOrderLine;
 use app\models\VendorPriceList;
 use app\models\Warehouse;
@@ -245,8 +247,8 @@ return [
         'pattern' => 'partners/partners',
         'model' => Partner::class,
         'permission' => 'partner_partner',
-        'exact' => ['id', 'account_type', 'parent_id', 'user_id', 'company_id', 'title_id', 'industry_id', 'country_id', 'state_id'],
-        'partial' => ['name', 'email', 'phone'],
+        'exact' => ['id', 'account_type', 'parent_id', 'user_id', 'company_id', 'title_id', 'industry_id', 'country_id', 'state_id', 'customer_rank', 'supplier_rank'],
+        'partial' => ['name', 'email', 'phone', 'tax_id'],
         'sorts' => ['id', 'name', 'email', 'created_at'],
         'includes' => ['parent', 'country', 'state', 'title', 'company', 'industry', 'user', 'creator', 'addresses', 'contacts', 'bankAccounts', 'tags'],
         'defaultIncludes' => ['country', 'state'],
@@ -403,6 +405,21 @@ return [
     ],
 
     // ======================= SALES =======================
+    'sales-entry' => [
+        'label' => 'Penjualan',
+        'pattern' => 'sales/entries',
+        'model' => SalesEntry::class,
+        'controller' => 'v1/sales-entry',
+        'permission' => 'sale_order',
+        'actions' => ['index', 'view', 'create'],
+        'exact' => ['id', 'partner_id', 'company_id', 'currency_id', 'date'],
+        'partial' => ['name', 'customer_name', 'description'],
+        'orPartial' => ['q' => ['name', 'customer_name', 'description']],
+        'sorts' => ['id', 'name', 'date', 'total', 'created_at'],
+        'includes' => ['partner', 'company', 'currency', 'creator', 'items'],
+        'defaultIncludes' => ['partner'],
+        'soft' => true,
+    ],
     'sale-order' => [
         'label' => 'Order',
         'pattern' => 'sales/orders',
@@ -552,13 +569,15 @@ return [
         'model' => Expense::class,
         'controller' => 'v1/expense',
         'permission' => 'expense_expense',
-        'exact' => ['id', 'category_id', 'employee_id', 'company_id', 'currency_id', 'account_id', 'journal_id', 'state', 'payment_mode', 'type'],
-        'partial' => ['name', 'reference', 'receipt_reference'],
+        'exact' => ['id', 'category_id', 'employee_id', 'partner_id', 'company_id', 'currency_id', 'account_id', 'journal_id', 'state', 'payment_mode', 'type'],
+        'partial' => ['name', 'reference', 'receipt_reference', 'description'],
+        'orPartial' => ['q' => ['name', 'reference', 'receipt_reference', 'description']],
         'sorts' => ['id', 'reference', 'name', 'date', 'amount', 'actual_amount', 'state', 'created_at'],
-        'includes' => ['category', 'employee', 'company', 'currency', 'account', 'journal', 'approver', 'creator'],
+        'includes' => ['category', 'employee', 'partner', 'company', 'currency', 'account', 'journal', 'approver', 'creator'],
         'defaultIncludes' => ['category', 'employee'],
         'soft' => true,
         'extraRoutes' => [
+            ['verb' => 'POST', 'pattern' => 'direct', 'action' => 'direct'],
             ['verb' => 'POST', 'pattern' => '<id:\d+>/submit', 'action' => 'submit'],
             ['verb' => 'POST', 'pattern' => '<id:\d+>/approve', 'action' => 'approve'],
             ['verb' => 'POST', 'pattern' => '<id:\d+>/reject', 'action' => 'reject'],
@@ -653,6 +672,21 @@ return [
     ],
 
     // ======================= PURCHASES =======================
+    'purchase-entry' => [
+        'label' => 'Pembelian',
+        'pattern' => 'purchases/entries',
+        'model' => PurchaseEntry::class,
+        'controller' => 'v1/purchase-entry',
+        'permission' => 'purchase_purchase::order',
+        'actions' => ['index', 'view', 'create'],
+        'exact' => ['id', 'category', 'partner_id', 'company_id', 'currency_id', 'date'],
+        'partial' => ['name', 'vendor_name', 'reference', 'description'],
+        'orPartial' => ['q' => ['name', 'vendor_name', 'reference']],
+        'sorts' => ['id', 'name', 'date', 'total', 'created_at'],
+        'includes' => ['partner', 'company', 'currency', 'creator', 'items'],
+        'defaultIncludes' => ['partner'],
+        'soft' => true,
+    ],
     'purchase-order' => [
         'label' => 'Purchase order',
         'pattern' => 'purchases/purchase-orders',
@@ -1120,8 +1154,8 @@ return [
         'model' => Project::class,
         'permission' => 'project_project',
         'exact' => ['id', 'visibility', 'stage_id', 'partner_id', 'user_id', 'company_id'],
-        'partial' => ['name'],
-        'sorts' => ['id', 'name', 'start_date', 'end_date', 'created_at'],
+        'partial' => ['name', 'code'],
+        'sorts' => ['id', 'code', 'name', 'start_date', 'end_date', 'created_at'],
         'includes' => ['stage', 'partner', 'company', 'user', 'creator', 'tasks', 'taskStages', 'milestones', 'tags'],
         'defaultIncludes' => ['stage'],
         'soft' => true,

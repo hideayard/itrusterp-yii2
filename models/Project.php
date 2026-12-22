@@ -70,7 +70,7 @@ class Project extends BaseModel
     public static function apiFields(): array
     {
         return [
-            'id', 'name', 'tasks_label', 'description', 'visibility', 'color', 'sort',
+            'id', 'code', 'name', 'contract_value', 'budget_amount', 'tasks_label', 'description', 'visibility', 'color', 'sort',
             'start_date', 'end_date', 'allocated_hours', 'allow_timesheets', 'allow_milestones',
             'allow_task_dependencies', 'is_active', 'stage_id', 'partner_id', 'company_id',
             'user_id', 'creator_id', 'created_at', 'updated_at', 'deleted_at',
@@ -82,6 +82,8 @@ class Project extends BaseModel
         return [
             'sort' => 'int',
             'allocated_hours' => 'float',
+            'contract_value' => 'float',
+            'budget_amount' => 'float',
             'allow_timesheets' => 'bool',
             'allow_milestones' => 'bool',
             'allow_task_dependencies' => 'bool',
@@ -112,7 +114,10 @@ class Project extends BaseModel
     public static function apiRules(): array
     {
         return [
+            'code' => ['string', 'max:64'],
             'name' => ['required', 'string', 'max:255'],
+            'contract_value' => ['number', 'min_num:0'],
+            'budget_amount' => ['number', 'min_num:0'],
             'visibility' => ['required', 'in:private,internal,public'],
             'stage_id' => ['required', 'integer', 'exists:projects_project_stages'],
             'user_id' => ['integer', 'exists:users'],

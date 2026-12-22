@@ -111,6 +111,11 @@ class Expense extends BaseModel
         return $this->hasOne(Employee::class, ['id' => 'employee_id']);
     }
 
+    public function getPartner()
+    {
+        return $this->hasOne(Partner::class, ['id' => 'partner_id']);
+    }
+
     public function getCompany()
     {
         return $this->hasOne(Company::class, ['id' => 'company_id']);
@@ -144,9 +149,9 @@ class Expense extends BaseModel
     public static function apiFields(): array
     {
         return [
-            'id', 'reference', 'name', 'description', 'category_id', 'employee_id',
-            'company_id', 'currency_id', 'account_id', 'journal_id', 'payment_mode',
-            'state', 'date', 'paid_at', 'approved_at', 'approved_by', 'amount',
+            'id', 'reference', 'name', 'description', 'category_id', 'employee_id', 'partner_id',
+            'employee_name', 'company_id', 'currency_id', 'account_id', 'journal_id', 'move_id',
+            'payment_mode', 'state', 'date', 'due_date', 'paid_at', 'approved_at', 'approved_by', 'amount',
             'actual_amount', 'fund_committed_amount', 'returned_amount', 'fund_request_id',
             'settled_at', 'receipt_reference', 'notes', 'creator_id', 'created_at', 'updated_at', 'deleted_at',
         ];
@@ -160,6 +165,7 @@ class Expense extends BaseModel
             'fund_committed_amount' => 'float',
             'returned_amount' => 'float',
             'date' => 'iso',
+            'due_date' => 'iso',
             'paid_at' => 'iso',
             'approved_at' => 'iso',
             'settled_at' => 'iso',
@@ -187,6 +193,7 @@ class Expense extends BaseModel
         return [
             'category' => 'category',
             'employee' => 'employee',
+            'partner' => 'partner',
             'company' => 'company',
             'currency' => 'currency',
             'account' => 'account',
@@ -204,6 +211,8 @@ class Expense extends BaseModel
             'description' => ['string'],
             'category_id' => ['integer', 'exists:expenses_categories'],
             'employee_id' => ['integer', 'exists:employees_employees'],
+            'partner_id' => ['integer', 'exists:partners_partners'],
+            'employee_name' => ['string', 'max:255'],
             'company_id' => ['integer', 'exists:companies', 'company_allowed'],
             'currency_id' => ['integer', 'exists:currencies'],
             'account_id' => ['integer', 'exists:accounts_accounts'],
@@ -212,6 +221,7 @@ class Expense extends BaseModel
             'type' => ['in:employee,asset_repair'],
             'state' => ['in:draft,submitted,approved,rejected,paid,cancelled'],
             'date' => ['date'],
+            'due_date' => ['date'],
             'paid_at' => ['date'],
             'approved_at' => ['date'],
             'approved_by' => ['integer', 'exists:users'],

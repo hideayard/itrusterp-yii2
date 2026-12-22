@@ -6,6 +6,7 @@ use Yii;
 use yii\db\Query;
 use yii\web\BadRequestHttpException;
 use app\components\AccountPoster;
+use app\components\DirectExpenseService;
 use app\components\ResourceController;
 use app\components\ValidationException;
 use app\components\FundService;
@@ -34,7 +35,66 @@ class ExpenseController extends ResourceController
             'pay' => ['POST'],
             'cancel' => ['POST'],
             'draft' => ['POST'],
+            'direct' => ['POST'],
         ]);
+    }
+
+    /** Input Pengeluaran langsung: buat Expense state paid + jurnal posted. */
+    public function actionDirect()
+    {
+        $cfg = $this->cfg();
+        $this->authorize('create', $cfg);
+
+        $body = Yii::$app->request->getBodyParams();
+        if (!is_array($body)) {
+            $body = [];
+        }
+
+        $result = (new DirectExpenseService())->create($body);
+        $model = $this->findModel($cfg, $result['id']);
+
+        Yii::$app->response->setStatusCode(201);
+
+        return [
+            'data' => $this->serialize($model, $cfg, true),
+            'entry' => $result,
+            'message' => 'Pengeluaran berhasil disimpan.',
+        ];
+    }
+
+    public function actionView($id)
+    {
+        $cfg = $this->cfg();
+        $this->resolveParentIfNested($cfg);
+        $this->authorize('view', $cfg);
+        $this->resolveExpand($cfg);
+        $model = $this->findModel($cfg, $id);
+
+        $journalLines = [];
+        $move = null;
+        $moveId = $model->hasAttribute('move_id') ? (int) ($model->getAttribute('move_id') ?? 0) : 0;
+        if ($moveId <= 0) {
+            $moveId = (int) ((new Query())->from('accounts_account_moves')->where(['reference' => 'EXP/' . $model->id])->select('id')->scalar() ?: 0);
+        }
+        if ($moveId > 0) {
+            $move = (new Query())->from('accounts_account_moves')->where(['id' => $moveId])->one();
+            $journalLines = (new Query())
+                ->from(['l' => 'accounts_account_move_lines'])
+                ->leftJoin('accounts_accounts a', 'a.id = l.account_id')
+                ->where(['l.move_id' => $moveId])
+                ->select([
+                    'l.id', 'l.account_id', 'account_code' => 'a.code', 'account_name' => 'a.name',
+                    'l.name', 'l.debit', 'l.credit', 'l.display_type',
+                ])
+                ->orderBy(['l.id' => SORT_ASC])
+                ->all();
+        }
+
+        return [
+            'data' => $this->serialize($model, $cfg),
+            'journal_lines' => $journalLines,
+            'move' => $move,
+        ];
     }
 
     public function actionSubmit($id)

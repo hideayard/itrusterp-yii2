@@ -92,7 +92,8 @@ class Partner extends BaseModel
     {
         return [
             'id', 'account_type', 'sub_type', 'name', 'email', 'phone', 'mobile', 'avatar', 'avatar_url',
-            'job_title', 'website', 'tax_id', 'company_registry', 'reference', 'is_active', 'color',
+            'job_title', 'website', 'tax_id', 'nitku', 'contact_text', 'company_registry', 'reference', 'is_active', 'color',
+            'street1', 'street2', 'comment', 'customer_rank', 'supplier_rank',
             'city', 'zip', 'country_id', 'state_id', 'parent_id', 'title_id', 'company_id', 'industry_id',
             'user_id', 'creator_id', 'created_at', 'updated_at', 'deleted_at',
         ];
@@ -109,6 +110,8 @@ class Partner extends BaseModel
     {
         return [
             'is_active' => 'bool',
+            'customer_rank' => 'int',
+            'supplier_rank' => 'int',
             'created_at' => 'iso',
             'updated_at' => 'iso',
             'deleted_at' => 'iso',
@@ -146,6 +149,11 @@ class Partner extends BaseModel
             'job_title' => ['string', 'max:255'],
             'website' => ['url', 'max:255'],
             'tax_id' => ['string', 'max:255'],
+            'nitku' => ['string', 'max:64'],
+            'contact_text' => ['string', 'max:255'],
+            'comment' => ['string'],
+            'customer_rank' => ['integer', 'min_num:0'],
+            'supplier_rank' => ['integer', 'min_num:0'],
             'company_registry' => ['string', 'max:255'],
             'reference' => ['string', 'max:255'],
             'color' => ['string', 'max:7'],
