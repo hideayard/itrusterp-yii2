@@ -52,6 +52,80 @@ SET @sql := IF(EXISTS(
 );
 PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
+-- Pastikan kolom deleted_at ada pada tabel yang dipakai service/importer ERP.
+-- Database server lama kadang belum memilikinya (mis. accounts_accounts).
+SET @sql := IF(EXISTS(
+    SELECT 1 FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'accounts_accounts' AND COLUMN_NAME = 'deleted_at'
+  ), 'DO 0',
+  'ALTER TABLE `accounts_accounts` ADD COLUMN `deleted_at` timestamp NULL DEFAULT NULL, ADD KEY `accounts_accounts_deleted_at_index` (`deleted_at`)'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @sql := IF(EXISTS(
+    SELECT 1 FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'partners_partners' AND COLUMN_NAME = 'deleted_at'
+  ), 'DO 0',
+  'ALTER TABLE `partners_partners` ADD COLUMN `deleted_at` timestamp NULL DEFAULT NULL, ADD KEY `partners_partners_deleted_at_index` (`deleted_at`)'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @sql := IF(EXISTS(
+    SELECT 1 FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'projects_projects' AND COLUMN_NAME = 'deleted_at'
+  ), 'DO 0',
+  'ALTER TABLE `projects_projects` ADD COLUMN `deleted_at` timestamp NULL DEFAULT NULL, ADD KEY `projects_projects_deleted_at_index` (`deleted_at`)'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @sql := IF(EXISTS(
+    SELECT 1 FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'products_products' AND COLUMN_NAME = 'deleted_at'
+  ), 'DO 0',
+  'ALTER TABLE `products_products` ADD COLUMN `deleted_at` timestamp NULL DEFAULT NULL, ADD KEY `products_products_deleted_at_index` (`deleted_at`)'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @sql := IF(EXISTS(
+    SELECT 1 FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'products_categories' AND COLUMN_NAME = 'deleted_at'
+  ), 'DO 0',
+  'ALTER TABLE `products_categories` ADD COLUMN `deleted_at` timestamp NULL DEFAULT NULL, ADD KEY `products_categories_deleted_at_index` (`deleted_at`)'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @sql := IF(EXISTS(
+    SELECT 1 FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'assets_categories' AND COLUMN_NAME = 'deleted_at'
+  ), 'DO 0',
+  'ALTER TABLE `assets_categories` ADD COLUMN `deleted_at` timestamp NULL DEFAULT NULL, ADD KEY `assets_categories_deleted_at_index` (`deleted_at`)'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @sql := IF(EXISTS(
+    SELECT 1 FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'inventories_locations' AND COLUMN_NAME = 'deleted_at'
+  ), 'DO 0',
+  'ALTER TABLE `inventories_locations` ADD COLUMN `deleted_at` timestamp NULL DEFAULT NULL, ADD KEY `inventories_locations_deleted_at_index` (`deleted_at`)'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @sql := IF(EXISTS(
+    SELECT 1 FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'inventories_product_quantities' AND COLUMN_NAME = 'deleted_at'
+  ), 'DO 0',
+  'ALTER TABLE `inventories_product_quantities` ADD COLUMN `deleted_at` timestamp NULL DEFAULT NULL, ADD KEY `inventories_product_quantities_deleted_at_index` (`deleted_at`)'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @sql := IF(EXISTS(
+    SELECT 1 FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'expenses_categories' AND COLUMN_NAME = 'deleted_at'
+  ), 'DO 0',
+  'ALTER TABLE `expenses_categories` ADD COLUMN `deleted_at` timestamp NULL DEFAULT NULL, ADD KEY `expenses_categories_deleted_at_index` (`deleted_at`)'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
 -- Backfill klasifikasi partner dari riwayat transaksi lama.
 UPDATE `partners_partners` p
 SET p.customer_rank = 1

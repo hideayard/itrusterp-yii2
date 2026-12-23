@@ -137,6 +137,27 @@ foreach ($productsSrc as $p) {
     $finProducts[(int) $p['id']] = $p;
 }
 $productMap = [];
+$softDeleteTables = [];
+try {
+    $tableRows = (new Query())
+        ->select('TABLE_NAME')
+        ->from('information_schema.COLUMNS')
+        ->where(['TABLE_SCHEMA' => new \yii\db\Expression('DATABASE()'), 'COLUMN_NAME' => 'deleted_at'])
+        ->column();
+    $softDeleteTables = array_fill_keys(array_map('strval', $tableRows), true);
+} catch (Throwable $e) {
+    $softDeleteTables = [];
+}
+
+function excludeDeleted($query, string $table, ?string $alias = null)
+{
+    global $softDeleteTables;
+    if (!empty($softDeleteTables[$table])) {
+        $column = ($alias !== null && $alias !== '') ? ($alias . '.deleted_at') : 'deleted_at';
+        $query->andWhere([$column => null]);
+    }
+    return $query;
+}
 
 function upsertPartner($db, array $src, string $rankCol, int $companyId, int $creatorId, string $now): string
 {
@@ -145,11 +166,10 @@ function upsertPartner($db, array $src, string $rankCol, int $companyId, int $cr
         return 'skipped';
     }
 
-    $existing = (new Query())
-        ->from('partners_partners')
-        ->where(['name' => $name])
-        ->andWhere(['deleted_at' => null])
-        ->one();
+    $existing = excludeDeleted(
+        (new Query())->from('partners_partners')->where(['name' => $name]),
+        'partners_partners'
+    )->one();
 
     $fields = [
         'contact_text' => trim((string) ($src['telepon'] ?? '')) ?: null,
@@ -196,12 +216,10 @@ function upsertPartner($db, array $src, string $rankCol, int $companyId, int $cr
 
 function ensureProjectStage($db): int
 {
-    $rows = (new Query())
-        ->from('projects_project_stages')
-        ->where(['deleted_at' => null])
-        ->orderBy(['sort' => SORT_ASC, 'id' => SORT_ASC])
-        ->select(['id', 'name'])
-        ->all();
+    $rows = excludeDeleted(
+        (new Query())->from('projects_project_stages'),
+        'projects_project_stages'
+    )->orderBy(['sort' => SORT_ASC, 'id' => SORT_ASC])->select(['id', 'name'])->all();
     foreach ($rows as $row) {
         if (preg_match('/in progress/i', (string) $row['name'])) {
             return (int) $row['id'];
@@ -216,12 +234,10 @@ function findOrCreateCustomer($db, string $name, int $companyId, int $creatorId,
     if ($name === '') {
         return null;
     }
-    $existing = (new Query())
-        ->from('partners_partners')
-        ->where(['name' => $name])
-        ->andWhere(['deleted_at' => null])
-        ->select('id')
-        ->scalar();
+    $existing = excludeDeleted(
+        (new Query())->from('partners_partners')->where(['name' => $name]),
+        'partners_partners'
+    )->select('id')->scalar();
     if ($existing) {
         $db->createCommand()->update(
             'partners_partners',
@@ -334,25 +350,30 @@ function ensureFinanceAccount($db, array $acc, bool $createIfMissing, array &$ca
 
     $erpCode = $map[$kode] ?? null;
     if ($erpCode !== null) {
-        $row = (new Query())->from('accounts_accounts')
-            ->where(['code' => $erpCode])->andWhere(['deleted_at' => null])->select('id')->one();
+        $row = excludeDeleted(
+            (new Query())->from('accounts_accounts')->where(['code' => $erpCode]),
+            'accounts_accounts'
+        )->select('id')->one();
         if ($row) {
             $cache[$finId] = (int) $row['id'];
             return (int) $row['id'];
         }
     }
 
-    $row = (new Query())->from('accounts_accounts')
-        ->where(['code' => $kode])->andWhere(['deleted_at' => null])->select('id')->one();
+    $row = excludeDeleted(
+        (new Query())->from('accounts_accounts')->where(['code' => $kode]),
+        'accounts_accounts'
+    )->select('id')->one();
     if ($row) {
         $cache[$finId] = (int) $row['id'];
         return (int) $row['id'];
     }
 
     $erpType = finAccountType($acc);
-    $row = (new Query())->from('accounts_accounts')
-        ->where(['name' => $nama, 'account_type' => $erpType])
-        ->andWhere(['deleted_at' => null])->select('id')->one();
+    $row = excludeDeleted(
+        (new Query())->from('accounts_accounts')->where(['name' => $nama, 'account_type' => $erpType]),
+        'accounts_accounts'
+    )->select('id')->one();
     if ($row) {
         $cache[$finId] = (int) $row['id'];
         return (int) $row['id'];
@@ -397,8 +418,7 @@ function syncFinanceProduct($db, array $src, int $companyId, int $creatorId, str
     }
     $kode = trim((string) ($src['kode'] ?? ''));
 
-    $search = (new Query())->from('products_products')
-        ->where(['deleted_at' => null]);
+    $search = excludeDeleted((new Query())->from('products_products'), 'products_products');
     if ($kode !== '') {
         $search->andWhere(['or', ['name' => $name], ['reference' => $kode]]);
     } else {
@@ -424,8 +444,10 @@ function syncFinanceProduct($db, array $src, int $companyId, int $creatorId, str
         $uomId = (int) ($uomRows[0]['id'] ?? 1);
     }
 
-    $categoryId = (int) ((new Query())->from('products_categories')
-        ->where(['deleted_at' => null])->orderBy(['id' => SORT_ASC])->select('id')->scalar() ?: 1);
+    $categoryId = (int) (excludeDeleted(
+        (new Query())->from('products_categories'),
+        'products_categories'
+    )->orderBy(['id' => SORT_ASC])->select('id')->scalar() ?: 1);
     $barcode = trim((string) ($src['barcode'] ?? ''));
 
     $db->createCommand()->insert('products_products', [
@@ -623,9 +645,10 @@ function syncFinanceTransactions(
             $paid = isset($meta['uang_masuk']) ? (float) $meta['uang_masuk'] : $total;
             $paid = round(min($total, max(0.0, $paid)), 4);
 
-            $dupe = (new Query())->from('sales_entries')
-                ->where(['deleted_at' => null, 'date' => $date, 'description' => $description])
-                ->andWhere(['between', 'total', $total - 0.01, $total + 0.01]);
+            $dupe = excludeDeleted(
+                (new Query())->from('sales_entries')->where(['date' => $date, 'description' => $description]),
+                'sales_entries'
+            )->andWhere(['between', 'total', $total - 0.01, $total + 0.01]);
             if ($party !== '') {
                 $dupe->andWhere(['customer_name' => $party]);
             }
@@ -700,9 +723,10 @@ function syncFinanceTransactions(
             $paid = round(min($total, max(0.0, $paid)), 4);
             $reference = $nomor !== '' ? $nomor : trim((string) ($j['referensi'] ?? ''));
 
-            $dupe = (new Query())->from('purchases_entries')
-                ->where(['deleted_at' => null, 'date' => $date])
-                ->andWhere(['between', 'total', $total - 0.01, $total + 0.01]);
+            $dupe = excludeDeleted(
+                (new Query())->from('purchases_entries')->where(['date' => $date]),
+                'purchases_entries'
+            )->andWhere(['between', 'total', $total - 0.01, $total + 0.01]);
             if ($reference !== '') {
                 $dupe->andWhere(['reference' => $reference]);
             } else {
@@ -781,14 +805,14 @@ function syncFinanceTransactions(
         $paid = round(min($total, max(0.0, $paid)), 4);
         $category = financeExpenseCategory($finDebit);
 
-        $dupe = (new Query())->from('expenses_expenses')
-            ->where([
-                'deleted_at' => null,
+        $dupe = excludeDeleted(
+            (new Query())->from('expenses_expenses')->where([
                 'date' => $date,
                 'description' => $description,
                 'account_id' => $erpExpenseAccountId,
-            ])
-            ->andWhere(['between', 'amount', $total - 0.01, $total + 0.01]);
+            ]),
+            'expenses_expenses'
+        )->andWhere(['between', 'amount', $total - 0.01, $total + 0.01]);
         if ($dupe->exists()) {
             $stats['transaction_skipped']++;
             continue;
@@ -851,8 +875,10 @@ try {
         $status = strtoupper(trim((string) ($row['status'] ?? 'AKTIF')));
         $isActive = !in_array($status, ['SELESAI', 'BATAL', 'CANCELLED', 'DONE'], true);
 
-        $existing = (new Query())->from('projects_projects')
-            ->where(['code' => $code])->andWhere(['deleted_at' => null])->one();
+        $existing = excludeDeleted(
+            (new Query())->from('projects_projects')->where(['code' => $code]),
+            'projects_projects'
+        )->one();
 
         $payload = [
             'name' => $name,
@@ -895,9 +921,10 @@ try {
         }
 
         // 4. Jurnal saldo awal -> Move + Lines (posted)
-        $generalJournalId = (new Query())->from('accounts_journals')
-            ->where(['type' => 'general'])->andWhere(['deleted_at' => null])
-            ->orderBy(['id' => SORT_ASC])->select('id')->scalar();
+        $generalJournalId = excludeDeleted(
+            (new Query())->from('accounts_journals')->where(['type' => 'general']),
+            'accounts_journals'
+        )->orderBy(['id' => SORT_ASC])->select('id')->scalar();
         if (!$generalJournalId) {
             throw new RuntimeException('Jurnal umum (type=general) tidak ditemukan di ERP.');
         }
@@ -916,8 +943,10 @@ try {
 
             $jid = (int) $j['id'];
             $reference = 'FIN-OPEN:' . $jid;
-            $already = (new Query())->from('accounts_account_moves')
-                ->where(['reference' => $reference])->andWhere(['deleted_at' => null])->exists();
+            $already = excludeDeleted(
+                (new Query())->from('accounts_account_moves')->where(['reference' => $reference]),
+                'accounts_account_moves'
+            )->exists();
             if ($already) {
                 $stats['opening_skipped']++;
                 continue;
