@@ -26,8 +26,12 @@ RUN composer install --no-dev --no-interaction --no-progress --prefer-dist --no-
 
 COPY . .
 
+# Batas upload file database (import SQLite dari halaman Pengaturan).
+RUN printf 'upload_max_filesize = 32M\npost_max_size = 40M\nmax_execution_time = 300\nmemory_limit = 256M\n' \
+      > /usr/local/etc/php/conf.d/zz-itrust-upload.ini
+
 RUN composer dump-autoload --optimize --no-dev \
- && mkdir -p runtime/logs runtime/cache web/assets \
+ && mkdir -p runtime/logs runtime/cache runtime/backups runtime/tmp web/assets \
  && chown -R www-data:www-data runtime web/assets
 
 EXPOSE 80

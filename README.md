@@ -225,7 +225,13 @@ Semua di bawah prefix `/admin/api/v1` (sama persis dengan `routes/api.php` tiap 
   `bash scripts/sync-update.sh --finansial=/path/ke/finansial.db` (update + rebuild + migrasi + import), atau
   `bash scripts/sync-update.sh --finansial-only --finansial=/path/ke/finansial.db` (hanya sync Finansial), atau
   `FINANSIAL_DB=/path/ke/finansial.db bash scripts/sync-update.sh`. Tambahan arg importer lewat env:
-  `FINANSIAL_IMPORT_ARGS="--no-opening"` / `--no-transactions`.
+  `FINANSIAL_IMPORT_ARGS="--no-opening"` / `--no-transactions`. CLI juga menerima `--mode=update` untuk update master duplikat.
+- **Lewat UI Pengaturan**: menu **Pengaturan → Import Database Finansial** di Astro: upload file `.db`,
+  pilih mode **Fresh input** (hanya tambah baru; duplikat dilewati) atau **Update duplicate**
+  (customer/vendor/produk/proyek duplikat diperbarui; transaksi posted dilewati), centang **Backup database**
+  untuk membuat dump `.sql` sebelum import. Endpoint: `POST finansial/import` (multipart `file`, `mode`, `backup`),
+  `GET finansial/backups`, `GET finansial/backups/download?file=...`. Backup disimpan di volume Docker
+  `erp_backups` (`runtime/backups`) dan bisa diunduh dari halaman Pengaturan. Hanya role Admin.
 
 **Migrasi modul transaksi langsung & akuntansi** (idempoten, dijalankan `scripts/sync-update.sh`):
 - `docker/mysql/migrate-purchase-entries.sql` — tabel `purchases_entries` + items, kolom `assets_assets.useful_life_months`.
