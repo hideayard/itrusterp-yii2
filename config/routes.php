@@ -32,6 +32,7 @@ $rules = [
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/funds/summary', 'route' => 'v1/fund/summary', 'verb' => 'GET'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/funds/income', 'route' => 'v1/fund/income', 'verb' => 'POST'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/funds/spend', 'route' => 'v1/fund/spend', 'verb' => 'POST'],
+    ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/system/purge', 'route' => 'v1/purge/run', 'verb' => 'POST'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/login', 'route' => 'v1/auth/login', 'verb' => 'POST'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/logout', 'route' => 'v1/auth/logout', 'verb' => 'POST'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/<path:.*>', 'route' => 'v1/error/options', 'verb' => 'OPTIONS'],
