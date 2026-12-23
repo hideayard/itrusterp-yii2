@@ -217,6 +217,16 @@ Semua di bawah prefix `/admin/api/v1` (sama persis dengan `routes/api.php` tiap 
 | Skill levels | `GET employees/skill-levels` (+ `/{id}`), read-only | ya |
 | Employee skills | full CRUD `employees/employee-skills` (+ restore/force) | ya |
 
+**Import database Finansial (SQLite)** — `scripts/import-finansial.php`:
+- Sync Customer/Vendor → `partners_partners` (`customer_rank`/`supplier_rank`), Proyek → `projects_projects`, Produk → `products_products`, rekening `is_rekening=1` → `accounts_accounts` (`asset_cash`), jurnal `SALDO_AWAL_AKUN` → `accounts_account_moves` + lines posted (`reference FIN-OPEN:<id>`).
+- Transaksi operasional masuk ke modul ERP yang ada: PENGELUARAN beritem produk → Input Pembelian (`PurchaseEntryService`), PEMASUKAN → Input Penjualan (`SalesEntryService`), PENGELUARAN non-stok → Input Pengeluaran (`DirectExpenseService`); stok/HPP dan jurnal terbentuk otomatis.
+- Aman diulang (idempoten; transaksi yang sudah ada dilewati). Preview default; `--yes` eksekusi, `--no-opening` master data saja, `--no-transactions` lewati transaksi.
+- Di server Docker (file SQLite ada di host server/WSL), pakai script sync:
+  `bash scripts/sync-update.sh --finansial=/path/ke/finansial.db` (update + rebuild + migrasi + import), atau
+  `bash scripts/sync-update.sh --finansial-only --finansial=/path/ke/finansial.db` (hanya sync Finansial), atau
+  `FINANSIAL_DB=/path/ke/finansial.db bash scripts/sync-update.sh`. Tambahan arg importer lewat env:
+  `FINANSIAL_IMPORT_ARGS="--no-opening"` / `--no-transactions`.
+
 **Migrasi modul transaksi langsung & akuntansi** (idempoten, dijalankan `scripts/sync-update.sh`):
 - `docker/mysql/migrate-purchase-entries.sql` — tabel `purchases_entries` + items, kolom `assets_assets.useful_life_months`.
 - `docker/mysql/migrate-sales-expense-direct.sql` — tabel `sales_entries` + items, kolom `expenses_expenses.partner_id/employee_name/move_id/due_date`.

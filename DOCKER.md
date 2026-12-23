@@ -176,8 +176,17 @@ docker compose exec api sh                    # masuk ke container
 docker exec -it mysql-itrust mysql -uitrust -pitrust_password erp
 docker exec -t mysql-itrust mysqldump -uitrust -pitrust_password erp > backup-$(date +%F).sql
 
-# setelah mengubah kode / composer.json
-docker compose up -d --build
+# setelah mengubah kode / composer.json (rebuild + migrasi + seed izin + cache)
+bash scripts/sync-update.sh
+
+# sync database SQLite Finansial ke ERP lewat Docker (file berada di host server/WSL)
+bash scripts/sync-update.sh --finansial=/path/ke/finansial.db
+# hanya sync Finansial tanpa rebuild/migrasi
+bash scripts/sync-update.sh --finansial-only --finansial=/path/ke/finansial.db
+# atau otomatis saat update lewat env
+FINANSIAL_DB=/path/ke/finansial.db bash scripts/sync-update.sh
+# lewati saldo awal / transaksi tertentu:
+FINANSIAL_IMPORT_ARGS="--no-opening" bash scripts/sync-update.sh --finansial=/path/ke/finansial.db
 
 # hentikan API (MySQL tidak tersentuh)
 docker compose down
