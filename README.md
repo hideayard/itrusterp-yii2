@@ -237,6 +237,7 @@ Semua di bawah prefix `/admin/api/v1` (sama persis dengan `routes/api.php` tiap 
 - `docker/mysql/migrate-purchase-entries.sql` — tabel `purchases_entries` + items, kolom `assets_assets.useful_life_months`.
 - `docker/mysql/migrate-sales-expense-direct.sql` — tabel `sales_entries` + items, kolom `expenses_expenses.partner_id/employee_name/move_id/due_date`.
 - `docker/mysql/migrate-database-master.sql` — `partners_partners.nitku/contact_text`, `projects_projects.code/contract_value/budget_amount`, backfill `customer_rank`/`supplier_rank` dari transaksi lama.
+- `docker/mysql/migrate-pos-product-flag.sql` — memastikan `products_products.available_in_pos` ada dan menormalkan data: hanya produk yang terhubung ke kategori POS yang ditandai POS.
 - Service: `SalesEntryService`, `PurchaseEntryService`, `DirectExpenseService`, `AccountPoster`, `PaymentRegistrar`, `AssetDepreciationService`; `DatabaseController` untuk ringkasan Customer/Vendor.
 
 ## 6. Parameter Query (list)

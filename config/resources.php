@@ -337,7 +337,7 @@ return [
         'pattern' => 'products/products',
         'model' => Product::class,
         'permission' => 'product_product',
-        'exact' => ['id', 'type', 'enable_sales', 'enable_purchase', 'category_id'],
+        'exact' => ['id', 'type', 'enable_sales', 'enable_purchase', 'category_id', 'available_in_pos', 'is_storable'],
         'partial' => ['name'],
         'sorts' => ['id', 'name', 'price', 'cost', 'created_at', 'sort'],
         'includes' => ['parent', 'variants', 'uom', 'uomPO', 'category', 'attributes', 'attribute_values', 'tags', 'company', 'creator'],

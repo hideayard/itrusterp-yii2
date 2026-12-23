@@ -336,7 +336,15 @@ class PointOfSaleController extends ApiController
         if (array_key_exists('product_ids', $payload)) {
             $db->createCommand()->delete('pos_category_products', ['category_id' => $categoryId])->execute();
             foreach ($payload['product_ids'] as $productId) {
-                if ((new Query())->from('products_products')->where(['id' => $productId])->exists()) {
+                $exists = (new Query())->from('products_products')
+                    ->where(['id' => $productId, 'deleted_at' => null])->exists();
+                if ($exists) {
+                    // Produk yang ditautkan ke kategori POS otomatis ditandai produk POS.
+                    $db->createCommand()->update(
+                        'products_products',
+                        ['available_in_pos' => 1, 'updated_at' => date('Y-m-d H:i:s')],
+                        ['id' => $productId]
+                    )->execute();
                     $db->createCommand()->insert('pos_category_products', [
                         'category_id' => $categoryId,
                         'product_id' => $productId,
@@ -587,21 +595,7 @@ class PointOfSaleController extends ApiController
             ? (int) $warehouse['lot_stock_location_id']
             : null;
 
-        $categoriesOut = [];
-        foreach ($categories as $category) {
-            $productsQuery = (new Query())
-                ->from(['p' => 'products_products'])
-                ->innerJoin('pos_category_products cp', 'cp.product_id = p.id')
-                ->where(['cp.category_id' => (int) $category['id'], 'p.deleted_at' => null])
-                ->orderBy(['p.id' => SORT_ASC])
-                ->limit(200)
-                ->select(['p.id', 'p.name', 'p.price', 'p.barcode', 'p.reference', 'p.uom_id', 'p.is_storable']);
-            if ($search !== '') {
-                $productsQuery->andWhere(['like', 'p.name', $search]);
-            }
-            $products = $productsQuery->all();
-
-            // Stok gudang (lokasi stock warehouse milik register) untuk produk di kategori ini.
+        $stockFor = function (array $products) use ($stockLocationId): array {
             $stock = [];
             $productIds = array_map(static fn ($p) => (int) $p['id'], $products);
             if ($stockLocationId !== null && $productIds !== []) {
@@ -615,21 +609,65 @@ class PointOfSaleController extends ApiController
                     $stock[(int) $row['product_id']] = round((float) $row['quantity'] - (float) $row['reserved_quantity'], 4);
                 }
             }
+            return $stock;
+        };
+        $mapProducts = function (array $products, array $stock): array {
+            return array_map(fn ($p) => [
+                'id' => (int) $p['id'],
+                'name' => $p['name'],
+                'barcode' => $p['barcode'],
+                'reference' => $p['reference'],
+                'price' => (float) $p['price'],
+                'uom_id' => $p['uom_id'] !== null ? (int) $p['uom_id'] : null,
+                'is_storable' => (bool) $p['is_storable'],
+                'stock' => $stock[(int) $p['id']] ?? 0.0,
+            ], $products);
+        };
+
+        $categoriesOut = [];
+        foreach ($categories as $category) {
+            $productsQuery = (new Query())
+                ->from(['p' => 'products_products'])
+                ->innerJoin('pos_category_products cp', 'cp.product_id = p.id')
+                ->where([
+                    'cp.category_id' => (int) $category['id'],
+                    'p.deleted_at' => null,
+                    'p.available_in_pos' => 1,
+                ])
+                ->orderBy(['p.id' => SORT_ASC])
+                ->limit(200)
+                ->select(['p.id', 'p.name', 'p.price', 'p.barcode', 'p.reference', 'p.uom_id', 'p.is_storable']);
+            if ($search !== '') {
+                $productsQuery->andWhere(['like', 'p.name', $search]);
+            }
+            $products = $productsQuery->all();
 
             $categoriesOut[] = [
                 'id' => (int) $category['id'],
                 'name' => $category['name'],
                 'color' => $category['color'],
-                'products' => array_map(fn ($p) => [
-                    'id' => (int) $p['id'],
-                    'name' => $p['name'],
-                    'barcode' => $p['barcode'],
-                    'reference' => $p['reference'],
-                    'price' => (float) $p['price'],
-                    'uom_id' => $p['uom_id'] !== null ? (int) $p['uom_id'] : null,
-                    'is_storable' => (bool) $p['is_storable'],
-                    'stock' => $stock[(int) $p['id']] ?? 0.0,
-                ], $products),
+                'products' => $mapProducts($products, $stockFor($products)),
+            ];
+        }
+
+        // Produk POS yang belum masuk kategori POS tetap tampil di kasir.
+        $unlinkedQuery = (new Query())
+            ->from(['p' => 'products_products'])
+            ->where(['p.deleted_at' => null, 'p.available_in_pos' => 1])
+            ->andWhere('NOT EXISTS (SELECT 1 FROM pos_category_products cp2 WHERE cp2.product_id = p.id)')
+            ->orderBy(['p.id' => SORT_ASC])
+            ->limit(200)
+            ->select(['p.id', 'p.name', 'p.price', 'p.barcode', 'p.reference', 'p.uom_id', 'p.is_storable']);
+        if ($search !== '') {
+            $unlinkedQuery->andWhere(['like', 'p.name', $search]);
+        }
+        $unlinkedProducts = $unlinkedQuery->all();
+        if ($unlinkedProducts !== []) {
+            $categoriesOut[] = [
+                'id' => 0,
+                'name' => 'Tanpa Kategori',
+                'color' => null,
+                'products' => $mapProducts($unlinkedProducts, $stockFor($unlinkedProducts)),
             ];
         }
 
