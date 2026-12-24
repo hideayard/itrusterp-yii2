@@ -133,18 +133,26 @@ echo "\n== Eksekusi (" . ($hard ? 'HARD' : 'SOFT') . " delete) ==\n";
 try {
     if (!$hard) {
         foreach ($targets as $table => $cfg) {
-            if (!isset($counts[$table]) || $counts[$table] === 0) {
+            if (!tableExists($pdo, $table)) {
                 continue;
             }
             $bound = $cfg['kind'] === 'datetime' ? $beforeDateTime : $beforeDate;
             $where = "`{$cfg['date']}` < :before";
-            if (columnExists($pdo, $table, 'deleted_at')) {
-                $where .= ' AND `deleted_at` IS NULL';
-                $stmt = $pdo->prepare("UPDATE `{$table}` SET `deleted_at` = NOW() WHERE {$where}");
-                $stmt->execute([':before' => $bound]);
-                echo "  ✓ {$table}: {$counts[$table]} baris di-soft-delete\n";
-            } else {
+            if (!columnExists($pdo, $table, 'deleted_at')) {
                 echo "  ! {$table}: kolom deleted_at tidak ada — jalankan migrate-soft-delete.sql dulu\n";
+                continue;
+            }
+            $where .= ' AND `deleted_at` IS NULL';
+            $stmt = $pdo->prepare("UPDATE `{$table}` SET `deleted_at` = NOW() WHERE {$where}");
+            $stmt->execute([':before' => $bound]);
+            $n = isset($counts[$table]) ? $counts[$table] : 0;
+            echo "  ✓ {$table}: {$n} baris di-soft-delete\n";
+
+            if (in_array($table, ['sales_orders', 'purchases_orders'], true)) {
+                $docs = softDeleteLinkedMoves($pdo, $table, $bound);
+                if ($docs > 0) {
+                    echo "    ↳ {$docs} dokumen/jurnal terkait ikut di-soft-delete\n";
+                }
             }
         }
     } else {
@@ -191,7 +199,11 @@ foreach ($targets as $table => $cfg) {
     }
     $col = $cfg['date'];
     $bound = $cfg['kind'] === 'datetime' ? $beforeDateTime : $beforeDate;
-    $stmt = $pdo->prepare("SELECT COUNT(*) FROM `{$table}` WHERE `{$col}` < ?");
+    $where = "`{$col}` < ?";
+    if (!$hard && columnExists($pdo, $table, 'deleted_at')) {
+        $where .= ' AND `deleted_at` IS NULL';
+    }
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM `{$table}` WHERE {$where}");
     $stmt->execute([$bound]);
     $left = (int) $stmt->fetchColumn();
     $remaining += $left;
@@ -267,6 +279,78 @@ function scalarList(PDO $pdo, string $sql, array $params = []): array
         return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
     }
     return array_map('intval', $pdo->query($sql)->fetchAll(PDO::FETCH_COLUMN));
+}
+
+/**
+ * Soft-delete invoice/bill + baris jurnal terkait order yang cocok tanggal.
+ * Mengembalikan jumlah jurnal (moves) yang ikut ditandai.
+ */
+function softDeleteLinkedMoves(PDO $pdo, string $orderTable, string $bound): int
+{
+    $map = [
+        'sales_orders' => ['sales_order_invoices', 'order_id', 'move_id', 'date_order'],
+        'purchases_orders' => ['purchases_order_account_moves', 'order_id', 'move_id', 'ordered_at'],
+    ];
+    $cfg = $map[$orderTable] ?? null;
+    if ($cfg === null) {
+        return 0;
+    }
+    [$pivot, $orderCol, $moveCol, $dateCol] = $cfg;
+
+    if (!tableExists($pdo, $pivot)) {
+        return 0;
+    }
+    $orderIds = scalarList($pdo, "SELECT id FROM `{$orderTable}` WHERE `{$dateCol}` < ?", [$bound]);
+    if ($orderIds === []) {
+        return 0;
+    }
+
+    $moves = scalarList(
+        $pdo,
+        "SELECT `{$moveCol}` FROM `{$pivot}` WHERE `{$orderCol}` IN (" . placeholders($orderIds) . ')',
+        $orderIds
+    );
+    $moves = array_values(array_unique(array_filter(array_map('intval', $moves))));
+    if ($moves === []) {
+        return 0;
+    }
+
+    for ($i = 0; $i < 2; $i++) {
+        if (!tableExists($pdo, 'accounts_accounts_move_payment') || !tableExists($pdo, 'accounts_account_payments')) {
+            break;
+        }
+        $paymentIds = scalarList(
+            $pdo,
+            'SELECT payment_id FROM accounts_accounts_move_payment WHERE invoice_id IN (' . placeholders($moves) . ')',
+            $moves
+        );
+        if ($paymentIds === []) {
+            break;
+        }
+        $payMoves = scalarList(
+            $pdo,
+            'SELECT move_id FROM accounts_account_payments WHERE id IN (' . placeholders($paymentIds) . ')',
+            $paymentIds
+        );
+        $merged = array_values(array_unique(array_merge($moves, array_map('intval', $payMoves))));
+        if (count($merged) === count($moves)) {
+            break;
+        }
+        $moves = $merged;
+    }
+
+    $count = 0;
+    if (columnExists($pdo, 'accounts_account_moves', 'deleted_at')) {
+        $stmt = $pdo->prepare('UPDATE accounts_account_moves SET deleted_at = NOW() WHERE deleted_at IS NULL AND id IN (' . placeholders($moves) . ')');
+        $stmt->execute($moves);
+        $count += $stmt->rowCount();
+    }
+    if (columnExists($pdo, 'accounts_account_move_lines', 'deleted_at')) {
+        $stmt = $pdo->prepare('UPDATE accounts_account_move_lines SET deleted_at = NOW() WHERE deleted_at IS NULL AND move_id IN (' . placeholders($moves) . ')');
+        $stmt->execute($moves);
+    }
+
+    return $count;
 }
 
 /** Hapus order + invoice/jurnal + tautan stok yang terkait. */

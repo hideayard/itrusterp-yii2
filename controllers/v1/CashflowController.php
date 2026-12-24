@@ -171,6 +171,9 @@ class CashflowController extends ApiController
         if ($this->hasColumn('accounts_account_move_lines', 'deleted_at')) {
             $balancesQuery->andWhere(['l.deleted_at' => null]);
         }
+        if ($this->hasColumn('accounts_account_moves', 'deleted_at')) {
+            $balancesQuery->andWhere(['m.deleted_at' => null]);
+        }
 
         $balances = $balancesQuery
             ->select([
@@ -327,6 +330,9 @@ class CashflowController extends ApiController
 
         if ($this->hasColumn('accounts_account_move_lines', 'deleted_at')) {
             $conditions['l.deleted_at'] = null;
+        }
+        if ($this->hasColumn('accounts_account_moves', 'deleted_at')) {
+            $conditions['m.deleted_at'] = null;
         }
         if ($accountId !== null) {
             $conditions['l.account_id'] = $accountId;

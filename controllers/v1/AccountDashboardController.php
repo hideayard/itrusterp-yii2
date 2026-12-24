@@ -319,6 +319,7 @@ class AccountDashboardController extends ApiController
             ->innerJoin('accounts_account_moves m', 'm.id = l.move_id')
             ->where(['a.account_type' => 'asset_cash', 'm.state' => 'posted'])
             ->andWhere(['<=', 'm.date', $to]);
+        $this->excludeDeleted($query);
 
         if ($from !== null) {
             $query->andWhere(['>=', 'm.date', $from]);
@@ -424,6 +425,26 @@ class AccountDashboardController extends ApiController
         return $out;
     }
 
+    /** Abaikan jurnal/baris yang sudah di-soft-delete (bila kolomnya ada). */
+    private function excludeDeleted(Query $query, string $lineAlias = 'l', string $moveAlias = 'm'): void
+    {
+        if ($this->hasColumn('accounts_account_moves', 'deleted_at')) {
+            $query->andWhere(["{$moveAlias}.deleted_at" => null]);
+        }
+        if ($this->hasColumn('accounts_account_move_lines', 'deleted_at')) {
+            $query->andWhere(["{$lineAlias}.deleted_at" => null]);
+        }
+    }
+
+    private function hasColumn(string $table, string $column): bool
+    {
+        try {
+            return Yii::$app->db->getTableSchema($table, true)?->getColumn($column) !== null;
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
     /** Normalisasi rentang: default 12 bulan terakhir s/d hari ini. */
     private function resolveRange(string $from, string $to): array
     {
@@ -477,8 +498,9 @@ class AccountDashboardController extends ApiController
                 'inflow' => 'COALESCE(SUM(l.debit), 0)',
                 'outflow' => 'COALESCE(SUM(l.credit), 0)',
             ])
-            ->groupBy('bucket')
-            ->all();
+            ->groupBy('bucket');
+        $this->excludeDeleted($rows);
+        $rows = $rows->all();
 
         $inflow = [];
         $outflow = [];
@@ -528,8 +550,9 @@ class AccountDashboardController extends ApiController
                 'debit' => 'COALESCE(SUM(l.debit), 0)',
                 'credit' => 'COALESCE(SUM(l.credit), 0)',
             ])
-            ->groupBy(['a.account_type'])
-            ->all();
+            ->groupBy(['a.account_type']);
+        $this->excludeDeleted($rows);
+        $rows = $rows->all();
 
         // Kewajiban & ekuitas dipisah karena query `asset%` hanya mengambil aset.
         $other = (new Query())
@@ -544,8 +567,9 @@ class AccountDashboardController extends ApiController
                 'debit' => 'COALESCE(SUM(l.debit), 0)',
                 'credit' => 'COALESCE(SUM(l.credit), 0)',
             ])
-            ->groupBy(['a.account_type'])
-            ->all();
+            ->groupBy(['a.account_type']);
+        $this->excludeDeleted($other);
+        $other = $other->all();
 
         $byType = [];
         $assets = 0.0;
@@ -614,15 +638,16 @@ class AccountDashboardController extends ApiController
     /** Neto akun (credit - debit) tipe tertentu pada rentang tanggal. */
     private function postedAccountNet(string $from, string $to, array $types): float
     {
-        $value = (new Query())
+        $query = (new Query())
             ->from(['l' => 'accounts_account_move_lines'])
             ->innerJoin('accounts_accounts a', 'a.id = l.account_id')
             ->innerJoin('accounts_account_moves m', 'm.id = l.move_id')
             ->where(['m.state' => 'posted'])
             ->andWhere(['in', 'a.account_type', $types])
             ->andWhere(['between', 'm.date', $from, $to])
-            ->select(['net' => 'COALESCE(SUM(l.credit - l.debit), 0)'])
-            ->scalar();
+            ->select(['net' => 'COALESCE(SUM(l.credit - l.debit), 0)']);
+        $this->excludeDeleted($query);
+        $value = $query->scalar();
 
         return (float) ($value ?: 0);
     }
@@ -630,19 +655,22 @@ class AccountDashboardController extends ApiController
     /** Sisa piutang/utang dokumen posted yang belum lunas pada rentang tanggal. */
     private function outstanding(string $moveType, string $from, string $to): float
     {
-        $value = (new Query())
+        $query = (new Query())
             ->from('accounts_account_moves')
             ->where(['move_type' => $moveType, 'state' => 'posted'])
             ->andWhere(['not', ['payment_state' => 'paid']])
-            ->andWhere(['between', 'date', $from, $to])
-            ->sum('amount_residual');
+            ->andWhere(['between', 'date', $from, $to]);
+        if ($this->hasColumn('accounts_account_moves', 'deleted_at')) {
+            $query->andWhere(['deleted_at' => null]);
+        }
+        $value = $query->sum('amount_residual');
 
         return (float) ($value ?: 0);
     }
 
     private function recentDocuments(string $from, string $to): array
     {
-        $rows = (new Query())
+        $query = (new Query())
             ->from(['m' => 'accounts_account_moves'])
             ->leftJoin('partners_partners p', 'p.id = m.partner_id')
             ->where(['in', 'm.move_type', ['out_invoice', 'in_invoice']])
@@ -654,8 +682,11 @@ class AccountDashboardController extends ApiController
                 'm.amount_total', 'm.amount_residual',
                 'partner_id' => 'm.partner_id',
                 'partner_name' => 'p.name',
-            ])
-            ->all();
+            ]);
+        if ($this->hasColumn('accounts_account_moves', 'deleted_at')) {
+            $query->andWhere(['m.deleted_at' => null]);
+        }
+        $rows = $query->all();
 
         return array_map(static fn ($row) => [
             'id' => (int) $row['id'],
@@ -674,13 +705,16 @@ class AccountDashboardController extends ApiController
     /** @return array{0:float,1:float} [masuk, keluar] dalam IDR. */
     private function documentTotalsIdr(string $from, string $to, CurrencyRateService $rates, int $baseIdr): array
     {
-        $rows = (new Query())
+        $query = (new Query())
             ->from('accounts_account_moves')
             ->where(['state' => 'posted'])
             ->andWhere(['in', 'move_type', ['out_invoice', 'in_invoice']])
             ->andWhere(['between', 'date', $from, $to])
-            ->select(['move_type', 'amount_total', 'currency_id'])
-            ->all();
+            ->select(['move_type', 'amount_total', 'currency_id']);
+        if ($this->hasColumn('accounts_account_moves', 'deleted_at')) {
+            $query->andWhere(['deleted_at' => null]);
+        }
+        $rows = $query->all();
 
         $incoming = 0.0;
         $outgoing = 0.0;
