@@ -989,3 +989,33 @@ JWS_TV_SYNC_MODE=local
 
 Mode sinkronisasi JWS Astro: `local` (hanya cache lokal), `push` (kirim snapshot lokal ke endpoint
 ini), atau `upstream` (ambil snapshot dari endpoint ini bila tersedia, fallback ke data lokal).
+
+## 20. Hapus Data Produk POS
+
+Script untuk membersihkan produk POS dari `products_products`:
+**[`scripts/delete-pos-products.php`](./scripts/delete-pos-products.php)**.
+Panduan lengkap ada di **[`../PANDUAN-HAPUS-PRODUK-POS.md`](../PANDUAN-HAPUS-PRODUK-POS.md)**.
+
+Default adalah **DRY-RUN** + **SOFT DELETE** (`deleted_at`) dan scope produk POS aktif
+(`available_in_pos = 1`):
+
+```bash
+# Lihat rencana (tidak mengubah data)
+docker exec itrust-api php scripts/delete-pos-products.php
+
+# Soft delete produk POS aktif
+docker exec itrust-api php scripts/delete-pos-products.php --yes
+
+# Produk POS warehouse / import Toko Meka
+docker exec itrust-api php scripts/delete-pos-products.php --scope=warehouse --yes
+
+# ID tertentu
+docker exec itrust-api php scripts/delete-pos-products.php --ids=3,4,5,6 --yes
+
+# Hapus permanen (backup dulu; ditolak bila masih dipakai transaksi/histori)
+docker exec itrust-api php scripts/delete-pos-products.php --scope=pos --hard --yes
+```
+
+Efek soft delete: produk hilang dari daftar Products, katalog POS, dashboard, dan stok;
+tautan `pos_category_products` ikut dihapus. Produk masih bisa dipulihkan lewat
+`POST /admin/api/v1/products/products/{id}/restore` (tautan kategori POS perlu ditambahkan ulang).

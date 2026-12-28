@@ -875,6 +875,15 @@ return [
         'sorts' => ['id', 'quantity', 'reserved_quantity', 'created_at'],
         'includes' => ['product', 'location', 'storageCategory', 'lot', 'package', 'partner', 'user', 'company', 'creator'],
         'soft' => false,
+        // Jangan tampilkan baris stok yang produknya sudah dihapus (soft delete),
+        // di luar company scope, atau yatim — kalau tidak, link produknya 404.
+        'baseQuery' => static function ($query): void {
+            $quantityTable = ProductQuantity::tableName();
+            $product = Product::find()
+                ->select('id')
+                ->where(new \yii\db\Expression('products_products.id = ' . $quantityTable . '.product_id'));
+            $query->andWhere(['exists', $product]);
+        },
         'extraRoutes' => [
             ['verb' => 'POST', 'pattern' => '<id:\d+>/apply', 'action' => 'apply'],
             ['verb' => 'POST', 'pattern' => '<id:\d+>/clear', 'action' => 'clear'],
