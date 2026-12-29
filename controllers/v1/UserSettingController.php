@@ -44,12 +44,14 @@ class UserSettingController extends ApiController
                     'user_id' => $userId,
                     'theme' => 'ocean',
                     'hidden_modules' => [],
+                    'sidebar_order' => ['groups' => [], 'items' => [], 'hidden_items' => []],
                 ],
             ];
         }
 
         $data = $row->toArray();
         $data['theme'] = $this->normalizeTheme($data['theme'] ?? null);
+        $data['sidebar_order'] = $this->normalizeStoredOrder($data['sidebar_order'] ?? null);
 
         return ['data' => $data];
     }
@@ -108,11 +110,143 @@ class UserSettingController extends ApiController
             $row->hidden_modules = json_encode($modules, JSON_UNESCAPED_UNICODE);
         }
 
+        if (array_key_exists('sidebar_order', $body)) {
+            if (!UserSetting::supportsSidebarOrder()) {
+                throw new ValidationException(['sidebar_order' => ['Jalankan migrate-user-sidebar-order.sql di database dulu.']]);
+            }
+            $raw = $body['sidebar_order'];
+            if (is_string($raw)) {
+                $decoded = json_decode($raw, true);
+                $raw = is_array($decoded) ? $decoded : null;
+            }
+            if (!is_array($raw)) {
+                throw new ValidationException(['sidebar_order' => ['Format urutan sidebar tidak valid.']]);
+            }
+
+            $groups = [];
+            foreach ((array) ($raw['groups'] ?? []) as $group) {
+                if (!is_string($group)) {
+                    continue;
+                }
+                $key = trim($group);
+                if ($key !== '' && strlen($key) <= 64) {
+                    $groups[] = $key;
+                }
+            }
+            $groups = array_values(array_unique($groups));
+
+            $itemsOut = [];
+            $itemsRaw = $raw['items'] ?? [];
+            if (is_array($itemsRaw)) {
+                foreach ($itemsRaw as $groupKey => $hrefs) {
+                    if (!is_string($groupKey) || $groupKey === '' || strlen($groupKey) > 64 || !is_array($hrefs)) {
+                        continue;
+                    }
+                    $clean = [];
+                    foreach ($hrefs as $href) {
+                        if (!is_string($href)) {
+                            continue;
+                        }
+                        $value = trim($href);
+                        if ($value !== '' && strlen($value) <= 160) {
+                            $clean[] = $value;
+                        }
+                    }
+                    $clean = array_values(array_unique($clean));
+                    if ($clean !== []) {
+                        $itemsOut[$groupKey] = $clean;
+                    }
+                }
+            }
+
+            $hiddenItems = [];
+            $hiddenRaw = $raw['hidden_items'] ?? [];
+            if (is_array($hiddenRaw)) {
+                foreach ($hiddenRaw as $groupKey => $hrefs) {
+                    if (!is_string($groupKey) || $groupKey === '' || strlen($groupKey) > 64 || !is_array($hrefs)) {
+                        continue;
+                    }
+                    $clean = [];
+                    foreach ($hrefs as $href) {
+                        if (!is_string($href)) {
+                            continue;
+                        }
+                        $value = trim($href);
+                        if ($value !== '' && strlen($value) <= 160) {
+                            $clean[] = $value;
+                        }
+                    }
+                    $clean = array_values(array_unique($clean));
+                    if ($clean !== []) {
+                        $hiddenItems[$groupKey] = $clean;
+                    }
+                }
+            }
+
+            $row->sidebar_order = json_encode(
+                ['groups' => $groups, 'items' => $itemsOut, 'hidden_items' => $hiddenItems],
+                JSON_UNESCAPED_UNICODE
+            );
+        }
+
         if (!$row->save()) {
             throw new ValidationException($row->getErrors());
         }
 
-        return ['data' => $row->toArray(), 'message' => 'Pengaturan disimpan.'];
+        $data = $row->toArray();
+        $data['sidebar_order'] = $this->normalizeStoredOrder($data['sidebar_order'] ?? null);
+
+        return ['data' => $data, 'message' => 'Pengaturan disimpan.'];
+    }
+
+    private function normalizeStoredOrder($raw): array
+    {
+        $empty = ['groups' => [], 'items' => [], 'hidden_items' => []];
+        if (is_string($raw)) {
+            $decoded = json_decode($raw, true);
+            $raw = is_array($decoded) ? $decoded : null;
+        }
+        if (!is_array($raw)) {
+            return $empty;
+        }
+
+        $groups = [];
+        foreach ((array) ($raw['groups'] ?? []) as $value) {
+            if (is_string($value)) {
+                $key = trim($value);
+                if ($key !== '') {
+                    $groups[] = $key;
+                }
+            }
+        }
+
+        $cleanMap = static function ($source): array {
+            $out = [];
+            if (!is_array($source)) {
+                return $out;
+            }
+            foreach ($source as $groupKey => $hrefs) {
+                if (!is_string($groupKey) || !is_array($hrefs)) {
+                    continue;
+                }
+                $clean = [];
+                foreach ($hrefs as $href) {
+                    if (is_string($href) && trim($href) !== '') {
+                        $clean[] = trim($href);
+                    }
+                }
+                if ($clean !== []) {
+                    $out[$groupKey] = array_values(array_unique($clean));
+                }
+            }
+            return $out;
+        };
+
+        return [
+            'groups' => array_values(array_unique($groups)),
+            'items' => $cleanMap($raw['items'] ?? []),
+            'hidden_items' => $cleanMap($raw['hidden_items'] ?? []),
+        ];
     }
 
     private function normalizeTheme($value): string

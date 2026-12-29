@@ -1019,3 +1019,43 @@ docker exec itrust-api php scripts/delete-pos-products.php --scope=pos --hard --
 Efek soft delete: produk hilang dari daftar Products, katalog POS, dashboard, dan stok;
 tautan `pos_category_products` ikut dihapus. Produk masih bisa dipulihkan lewat
 `POST /admin/api/v1/products/products/{id}/restore` (tautan kategori POS perlu ditambahkan ulang).
+
+## 21. Pengaturan & Urutan Sidebar per Pengguna (`/settings/sidebar`)
+
+Preferensi UI disimpan per pengguna di tabel **`user_settings`** (satu baris per `user_id`),
+diakses lewat endpoint:
+
+| Method | Path | Keterangan |
+|---|---|---|
+| `GET` | `/admin/api/v1/me/settings` | Ambil `theme`, `hidden_modules`, `sidebar_order` milik user yang login. |
+| `PUT`/`PATCH`/`POST` | `/admin/api/v1/me/settings` | Update sebagian (partial) field yang dikirim saja. |
+
+Field:
+
+- `theme` — palet tema (`ocean`, `default`, `forest`, plus `-dark`).
+- `hidden_modules` — array kunci grup menu yang disembunyikan di sidebar (`["sales", ...]`).
+- `sidebar_order` — JSON (disimpan sebagai string di kolom `sidebar_order` longtext):
+
+```json
+{
+  "groups": ["products", "sales", "accounting"],
+  "items": {},
+  "hidden_items": {
+    "accounting": ["/accounting/taxes", "/accounting/master"]
+  }
+}
+```
+
+- `groups` = urutan grup menu di sidebar (Dashboard selalu tetap di paling atas).
+- `items` = urutan item di dalam grup (opsional/dipertahankan untuk kompatibilitas).
+- `hidden_items` = daftar href sub menu yang disembunyikan per grup.
+- Jika sebuah **grup/menu induk** ada di `hidden_modules`, semua sub menunya otomatis
+  tersembunyi (grup tidak dirender); sub menu yang tersembunyi lewat `hidden_items` juga
+  tidak dirender walaupun induknya tampil.
+
+Halaman frontend `/settings/sidebar` (tombol **Atur urutan sidebar** di `/settings`) dipakai
+untuk mengatur nomor urut grup langsung lewat dropdown dan checkbox **Tampilkan** untuk
+menu induk maupun sub menu. Endpoint proxy Astro: `POST /api/preferences` (menyimpan ke
+`/me/settings`). Migrasi database: `docker/mysql/migrate-user-sidebar-order.sql` (menambah
+kolom `sidebar_order` bila belum ada; `migrate-user-settings.sql` juga sudah menyertakan
+kolom ini untuk instalasi baru).

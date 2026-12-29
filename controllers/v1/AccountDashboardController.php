@@ -61,8 +61,8 @@ class AccountDashboardController extends ApiController
         $baseIdr = $rates->baseCurrencyId();
 
         [$incomingIdr, $outgoingIdr] = $this->documentTotalsIdr($from, $to, $rates, $baseIdr);
-        $receivable = $this->outstanding('out_invoice', $from, $to);
-        $payable = $this->outstanding('in_invoice', $from, $to);
+        $receivable = $this->outstanding('out_invoice', $to);
+        $payable = $this->outstanding('in_invoice', $to);
 
         $sources = $this->resolveSources($request->get('sources', null));
         $operational = $this->operationalOutflow($from, $to, $granularity, $sources, $rates, $baseIdr);
@@ -274,34 +274,39 @@ class AccountDashboardController extends ApiController
             ];
         }
 
-        return ['series' => $series, 'highlights' => $this->highlights($sources, $rates, $baseIdr)];
+        return ['series' => $series, 'highlights' => $this->highlights($sources, $rates, $baseIdr, $from, $to)];
     }
 
     /**
-     * Kartu ringkas: penghasilan bulan ini, penghasilan bulan lalu, dan saldo
-     * berjalan sampai hari ini. Selalu memakai bulan kalender berjalan (bukan
-     * rentang filter) supaya angkanya tetap stabil saat pengguna mengubah filter.
+     * Kartu ringkas mengikuti rentang filter:
+     * - penghasilan pada rentang `from`..`to`
+     * - penghasilan periode pembanding (rentang sepanjang sama tepat sebelumnya)
+     * - saldo berjalan akumulatif per tanggal `to`
      */
-    private function highlights(array $sources, CurrencyRateService $rates, int $baseIdr): array
+    private function highlights(array $sources, CurrencyRateService $rates, int $baseIdr, string $from, string $to): array
     {
-        $today = new \DateTimeImmutable('today');
-        $monthStart = $today->modify('first day of this month');
-        $lastStart = $monthStart->modify('-1 month');
-        $lastEnd = $lastStart->modify('last day of this month');
+        $fromDt = new \DateTimeImmutable($from);
+        $toDt = new \DateTimeImmutable($to);
+        $days = (int) $fromDt->diff($toDt)->days + 1;
 
-        [$thisInflow] = $this->cashJournalTotals($monthStart->format('Y-m-d'), $today->format('Y-m-d'));
-        [$lastInflow] = $this->cashJournalTotals($lastStart->format('Y-m-d'), $lastEnd->format('Y-m-d'));
+        $prevTo = $fromDt->modify('-1 day');
+        $prevFrom = $prevTo->modify('-' . max(0, $days - 1) . ' days');
 
-        [$inflowToDate, $outflowToDate] = $this->cashJournalTotals(null, $today->format('Y-m-d'));
-        $operationalToDate = $this->operationalTotal($sources, $rates, $baseIdr, '1970-01-01', $today->format('Y-m-d'));
+        [$periodInflow] = $this->cashJournalTotals($from, $to);
+        [$prevInflow] = $this->cashJournalTotals($prevFrom->format('Y-m-d'), $prevTo->format('Y-m-d'));
+
+        [$inflowToDate, $outflowToDate] = $this->cashJournalTotals(null, $to);
+        $operationalToDate = $this->operationalTotal($sources, $rates, $baseIdr, '1970-01-01', $to);
 
         return [
-            'this_month' => $monthStart->format('Y-m'),
-            'this_month_income' => round($thisInflow, 2),
-            'last_month' => $lastStart->format('Y-m'),
-            'last_month_income' => round($lastInflow, 2),
+            'period_from' => $from,
+            'period_to' => $to,
+            'period_income' => round($periodInflow, 2),
+            'prev_from' => $prevFrom->format('Y-m-d'),
+            'prev_to' => $prevTo->format('Y-m-d'),
+            'prev_income' => round($prevInflow, 2),
             'running_balance' => round($inflowToDate - $outflowToDate - $operationalToDate, 2),
-            'running_as_of' => $today->format('Y-m-d'),
+            'running_as_of' => $to,
         ];
     }
 
@@ -652,14 +657,14 @@ class AccountDashboardController extends ApiController
         return (float) ($value ?: 0);
     }
 
-    /** Sisa piutang/utang dokumen posted yang belum lunas pada rentang tanggal. */
-    private function outstanding(string $moveType, string $from, string $to): float
+    /** Sisa piutang/utang dokumen posted yang belum lunas per tanggal `to` (posisi s/d to). */
+    private function outstanding(string $moveType, string $to): float
     {
         $query = (new Query())
             ->from('accounts_account_moves')
             ->where(['move_type' => $moveType, 'state' => 'posted'])
             ->andWhere(['not', ['payment_state' => 'paid']])
-            ->andWhere(['between', 'date', $from, $to]);
+            ->andWhere(['<=', 'date', $to]);
         if ($this->hasColumn('accounts_account_moves', 'deleted_at')) {
             $query->andWhere(['deleted_at' => null]);
         }

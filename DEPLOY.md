@@ -284,6 +284,7 @@ Migrasi yang tersedia di `docker/mysql/`:
 | `migrate-expense-planning.sql` | kolom perencanaan/realisasi di `expenses_expenses` (`actual_amount`, `fund_committed_amount`, `returned_amount`, `fund_request_id`, `settled_at`) |
 | `migrate-expense-type.sql` | kolom `type` di `expenses_expenses` (`employee` = harian/karyawan, `asset_repair` = perbaikan aset) — dipakai filter & dashboard |
 | `migrate-user-settings.sql` | tabel `user_settings` (tema & modul tersembunyi per pengguna) untuk `/settings` |
+| `migrate-user-sidebar-order.sql` | kolom `user_settings.sidebar_order` (JSON urutan menu + sub menu yang disembunyikan) untuk `/settings/sidebar` |
 | `migrate-module-plugins.sql` | baris `plugins` untuk modul yang belum ada (expenses, payroll, funds, assets, chatter, system, master) agar aktif/nonaktif modul di `/settings` tersambung ke `plugins.is_active` |
 | `migrate-journal-soft-delete.sql` | kolom `deleted_at` pada tabel jurnal (`accounts_account_move_lines`, `accounts_account_moves`, `accounts_journals`) |
 
@@ -665,7 +666,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 curl -s -H "Authorization: Bearer $TOKEN" \
   "http://localhost:8888/admin/api/v1/support/companies" | head -c 200
 
-# Pengaturan per-user (harus {"data":{"theme":"ocean","hidden_modules":[]}})
+# Pengaturan per-user (harus {"data":{"theme":"ocean","hidden_modules":[],"sidebar_order":{"groups":[],"items":[],"hidden_items":[]}}})
 curl -s -H "Authorization: Bearer $TOKEN" \
   "http://localhost:8888/admin/api/v1/me/settings" | head -c 200
 
@@ -689,6 +690,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | Filter jenis pengeluaran kosong / error `Unknown column 'type'` | Migrasi `migrate-expense-type.sql` belum jalan → `bash scripts/sync-update.sh --no-build` |
 | Dropdown Company kosong / hanya muncul "Perusahaan #1" | Endpoint `/support/companies` belum ada di server → `docker compose up -d --build` (tanpa migrasi) |
 | Pengaturan tema/modul tidak tersimpan (kembali ke default) | Tabel `user_settings` atau endpoint `/me/settings` belum ada → `bash scripts/sync-update.sh` (migrasi + rebuild) |
+| Simpan urutan sidebar di `/settings/sidebar` gagal / kembali default | Kolom `user_settings.sidebar_order` belum ada → jalankan migrasi `migrate-user-sidebar-order.sql` (`bash scripts/sync-update.sh --no-build`), lalu rebuild API |
 | Toggle plugin di `/settings` gagal / sidebar tidak berubah saat plugin dinonaktifkan | Rebuild API (endpoint `/me/plugins` + migrasi `migrate-module-plugins.sql`) → `bash scripts/sync-update.sh`, lalu restart Astro |
 | API `500` tanpa pesan | `docker exec itrust-api tail -50 runtime/logs/app.log` (atau grep `ref` dari pesan klien) |
 | Error tidak masuk ke Telegram | (Docker) variabel harus di `docker/env/api.env`, bukan `.env`; cek `docker exec itrust-api sh -c 'echo $AUREUS_TELEGRAM_BOT_TOKEN'` lalu `docker compose up -d` |

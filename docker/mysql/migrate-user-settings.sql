@@ -4,6 +4,7 @@
 -- Tabel `user_settings` menyimpan preferensi UI milik satu user:
 --   theme           - ocean | default (Ruby Red) | forest
 --   hidden_modules  - JSON array kunci modul yang disembunyikan di sidebar
+--   sidebar_order   - JSON urutan & visibilitas sub menu sidebar (lihat migrate-user-sidebar-order.sql)
 --
 -- Idempoten — aman dijalankan berulang.
 --
@@ -17,6 +18,7 @@ CREATE TABLE IF NOT EXISTS `user_settings` (
   `user_id` bigint unsigned NOT NULL,
   `theme` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'ocean',
   `hidden_modules` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  `sidebar_order` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
   PRIMARY KEY (`id`),
