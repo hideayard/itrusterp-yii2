@@ -25,14 +25,56 @@ class SalesEntryService
 {
     public function create(array $input): array
     {
+        return $this->save(null, $input);
+    }
+
+    public function update(int $id, array $input): array
+    {
+        return $this->save($id, $input);
+    }
+
+    public function editBlockReason(int $id): ?string
+    {
+        $entry = (new Query())
+            ->from('sales_entries')
+            ->where(['id' => $id, 'deleted_at' => null])
+            ->select(['id', 'move_id', 'receivable_amount'])
+            ->one();
+        if (!$entry) {
+            throw new \yii\web\NotFoundHttpException('Resource not found.');
+        }
+
+        return MoveEditGuard::reason((int) ($entry['move_id'] ?? 0), (float) ($entry['receivable_amount'] ?? 0));
+    }
+
+    private function save(?int $id, array $input): array
+    {
+        $existing = null;
+        if ($id !== null) {
+            $existing = (new Query())->from('sales_entries')->where(['id' => $id, 'deleted_at' => null])->one();
+            if (!$existing) {
+                throw new \yii\web\NotFoundHttpException('Resource not found.');
+            }
+            $reason = $this->editBlockReason($id);
+            if ($reason !== null) {
+                throw new ValidationException([], $reason);
+            }
+        }
+
         $date = $this->normalizeDate((string) ($input['date'] ?? '')) ?? date('Y-m-d');
         if ($date > date('Y-m-d')) {
             throw new ValidationException(['date' => ['Tanggal penjualan tidak boleh di masa depan.']]);
         }
 
-        $companyId = $this->resolveCompanyId($input['company_id'] ?? null);
-        $currencyId = $this->resolveCurrencyId($companyId, $input['currency_id'] ?? null);
-        $creatorId = Yii::$app->access?->currentUserId();
+        $companyId = $existing !== null && $existing['company_id'] !== null
+            ? (int) $existing['company_id']
+            : $this->resolveCompanyId($input['company_id'] ?? null);
+        $currencyId = $existing !== null && $existing['currency_id'] !== null
+            ? (int) $existing['currency_id']
+            : $this->resolveCurrencyId($companyId, $input['currency_id'] ?? null);
+        $creatorId = $existing !== null && $existing['creator_id'] !== null
+            ? (int) $existing['creator_id']
+            : Yii::$app->access?->currentUserId();
         $now = date('Y-m-d H:i:s');
 
         $description = trim((string) ($input['description'] ?? ''));
@@ -135,7 +177,7 @@ class SalesEntryService
         $hppTotal = round($hppTotal, 4);
         $grossProfit = round($dpp - $hppTotal, 4);
 
-        $entryName = SequenceService::next('sales.entry.' . $companyId, null, [
+        $entryName = $existing !== null ? (string) $existing['name'] : SequenceService::next('sales.entry.' . $companyId, null, [
             'name' => 'Penjualan',
             'prefix' => 'PJ/%(year)/',
             'padding' => 5,
@@ -150,8 +192,7 @@ class SalesEntryService
         $transaction = $db->beginTransaction();
         try {
             $partnerId = $this->resolveCustomer($customerName, $saveCustomer, $companyId, $creatorId);
-
-            $db->createCommand()->insert('sales_entries', [
+            $row = [
                 'name' => $entryName,
                 'date' => $date,
                 'partner_id' => $partnerId,
@@ -184,13 +225,32 @@ class SalesEntryService
                 'creator_id' => $creatorId,
                 'created_at' => $now,
                 'updated_at' => $now,
-            ])->execute();
-            $entryId = (int) $db->getLastInsertID();
+            ];
+
+            if ($existing !== null) {
+                $entryId = (int) $existing['id'];
+                $oldItems = (new Query())
+                    ->from('sales_entry_items')
+                    ->where(['entry_id' => $entryId])
+                    ->select(['product_id', 'qty'])
+                    ->all();
+                foreach ($oldItems as $oldItem) {
+                    if (!empty($oldItem['product_id']) && (float) $oldItem['qty'] > 0) {
+                        $this->applyStockDelta((int) $oldItem['product_id'], (float) $oldItem['qty'], $companyId);
+                    }
+                }
+                $db->createCommand()->delete('sales_entry_items', ['entry_id' => $entryId])->execute();
+                unset($row['name'], $row['company_id'], $row['currency_id'], $row['creator_id'], $row['created_at']);
+                $db->createCommand()->update('sales_entries', $row, ['id' => $entryId])->execute();
+            } else {
+                $db->createCommand()->insert('sales_entries', $row)->execute();
+                $entryId = (int) $db->getLastInsertID();
+            }
 
             $sort = 0;
             foreach ($items as $item) {
                 if (!empty($item['product_id']) && (float) $item['qty'] > 0) {
-                    $this->applyStockOut((int) $item['product_id'], (float) $item['qty'], $companyId);
+                    $this->applyStockDelta((int) $item['product_id'], -(float) $item['qty'], $companyId);
                 }
                 $db->createCommand()->insert('sales_entry_items', [
                     'entry_id' => $entryId,
@@ -208,7 +268,7 @@ class SalesEntryService
                 ])->execute();
             }
 
-            $move = $this->createSaleMove([
+            $moveData = [
                 'entry_name' => $entryName,
                 'date' => $date,
                 'due_date' => $dueDate,
@@ -235,7 +295,11 @@ class SalesEntryService
                 'cogs_account_id' => $cogsAccountId,
                 'inventory_account_id' => $inventoryAccountId,
                 'marketplace_account_id' => $marketplaceAccountId,
-            ]);
+            ];
+            $moveId = $existing !== null ? (int) ($existing['move_id'] ?? 0) : 0;
+            $move = $moveId > 0
+                ? $this->updateSaleMove($moveId, $moveData)
+                : $this->createSaleMove($moveData);
 
             $db->createCommand()->update('sales_entries', [
                 'move_id' => $move['move_id'],
@@ -462,8 +526,11 @@ class SalesEntryService
         return (int) $id;
     }
 
-    private function applyStockOut(int $productId, float $qty, int $companyId): void
+    private function applyStockDelta(int $productId, float $delta, int $companyId): void
     {
+        if (abs($delta) < 0.00001) {
+            return;
+        }
         $db = Yii::$app->db;
         $now = date('Y-m-d H:i:s');
 
@@ -493,12 +560,12 @@ class SalesEntryService
             ->one();
         if ($existing) {
             $db->createCommand()->update('inventories_product_quantities', [
-                'quantity' => round((float) $existing['quantity'] - $qty, 4),
+                'quantity' => round((float) $existing['quantity'] + $delta, 4),
                 'updated_at' => $now,
             ], ['id' => (int) $existing['id']])->execute();
         } else {
             $db->createCommand()->insert('inventories_product_quantities', [
-                'quantity' => round(-$qty, 4),
+                'quantity' => round($delta, 4),
                 'reserved_quantity' => 0,
                 'incoming_at' => $now,
                 'product_id' => $productId,
@@ -511,26 +578,8 @@ class SalesEntryService
         }
     }
 
-    private function createSaleMove(array $d): array
+    private function buildSaleLines(array $d): array
     {
-        $db = Yii::$app->db;
-        $now = date('Y-m-d H:i:s');
-
-        $journal = (new Query())
-            ->from('accounts_journals')
-            ->where(['type' => 'sale'])
-            ->andWhere(['or', ['company_id' => $d['company_id']], ['company_id' => null]])
-            ->orderBy(['id' => SORT_ASC])
-            ->one();
-        if (!$journal) {
-            $journal = (new Query())->from('accounts_journals')->where(['type' => 'general'])->orderBy(['id' => SORT_ASC])->one();
-        }
-        if (!$journal) {
-            throw new ValidationException([], 'Jurnal penjualan belum tersedia.');
-        }
-        $journalId = (int) $journal['id'];
-        $name = AccountPoster::nextMoveName($journalId, (string) ($journal['code'] ?? 'INV'), $d['date'], $d['company_id']);
-
         $lines = [];
         if ($d['cash_received'] > 0.0001) {
             $lines[] = [
@@ -629,36 +678,13 @@ class SalesEntryService
             throw new ValidationException([], 'Jurnal penjualan tidak seimbang.');
         }
 
-        $paymentState = $d['receivable'] > 0.0001 ? 'not_paid' : 'paid';
+        return $lines;
+    }
 
-        $db->createCommand()->insert('accounts_account_moves', [
-            'journal_id' => $journalId,
-            'company_id' => $d['company_id'],
-            'currency_id' => $d['currency_id'],
-            'partner_id' => $d['partner_id'],
-            'creator_id' => $d['creator_id'],
-            'name' => $name,
-            'reference' => $d['entry_name'],
-            'invoice_origin' => $d['entry_name'],
-            'state' => 'posted',
-            'move_type' => 'out_invoice',
-            'payment_state' => $paymentState,
-            'date' => $d['date'],
-            'invoice_date' => $d['date'],
-            'invoice_date_due' => $d['due_date'],
-            'amount_untaxed' => $d['dpp'],
-            'amount_tax' => $d['ppn_amount'],
-            'amount_total' => $d['total'],
-            'amount_residual' => $d['receivable'],
-            'amount_untaxed_signed' => $d['dpp'],
-            'amount_tax_signed' => $d['ppn_amount'],
-            'amount_total_signed' => $d['total'],
-            'amount_residual_signed' => $d['receivable'],
-            'created_at' => $now,
-            'updated_at' => $now,
-        ])->execute();
-        $moveId = (int) $db->getLastInsertID();
-
+    private function insertSaleMoveLines(int $moveId, int $journalId, array $d, array $lines): void
+    {
+        $db = Yii::$app->db;
+        $now = date('Y-m-d H:i:s');
         foreach ($lines as $line) {
             $balance = round($line['debit'] - $line['credit'], 4);
             $amount = max($line['debit'], $line['credit']);
@@ -690,8 +716,114 @@ class SalesEntryService
                 'updated_at' => $now,
             ])->execute();
         }
+    }
+
+    private function createSaleMove(array $d): array
+    {
+        $db = Yii::$app->db;
+        $now = date('Y-m-d H:i:s');
+
+        $journal = (new Query())
+            ->from('accounts_journals')
+            ->where(['type' => 'sale'])
+            ->andWhere(['or', ['company_id' => $d['company_id']], ['company_id' => null]])
+            ->orderBy(['id' => SORT_ASC])
+            ->one();
+        if (!$journal) {
+            $journal = (new Query())->from('accounts_journals')->where(['type' => 'general'])->orderBy(['id' => SORT_ASC])->one();
+        }
+        if (!$journal) {
+            throw new ValidationException([], 'Jurnal penjualan belum tersedia.');
+        }
+        $journalId = (int) $journal['id'];
+        $name = AccountPoster::nextMoveName($journalId, (string) ($journal['code'] ?? 'INV'), $d['date'], $d['company_id']);
+        $lines = $this->buildSaleLines($d);
+        $paymentState = $d['receivable'] > 0.0001 ? 'not_paid' : 'paid';
+
+        $db->createCommand()->insert('accounts_account_moves', [
+            'journal_id' => $journalId,
+            'company_id' => $d['company_id'],
+            'currency_id' => $d['currency_id'],
+            'partner_id' => $d['partner_id'],
+            'creator_id' => $d['creator_id'],
+            'name' => $name,
+            'reference' => $d['entry_name'],
+            'invoice_origin' => $d['entry_name'],
+            'state' => 'posted',
+            'move_type' => 'out_invoice',
+            'payment_state' => $paymentState,
+            'date' => $d['date'],
+            'invoice_date' => $d['date'],
+            'invoice_date_due' => $d['due_date'],
+            'amount_untaxed' => $d['dpp'],
+            'amount_tax' => $d['ppn_amount'],
+            'amount_total' => $d['total'],
+            'amount_residual' => $d['receivable'],
+            'amount_untaxed_signed' => $d['dpp'],
+            'amount_tax_signed' => $d['ppn_amount'],
+            'amount_total_signed' => $d['total'],
+            'amount_residual_signed' => $d['receivable'],
+            'created_at' => $now,
+            'updated_at' => $now,
+        ])->execute();
+        $moveId = (int) $db->getLastInsertID();
+        $this->insertSaleMoveLines($moveId, $journalId, $d, $lines);
 
         return ['move_id' => $moveId, 'name' => $name];
+    }
+
+    private function updateSaleMove(int $moveId, array $d): array
+    {
+        $db = Yii::$app->db;
+        $now = date('Y-m-d H:i:s');
+        $move = (new Query())->from('accounts_account_moves')->where(['id' => $moveId])->one();
+        if (!$move) {
+            throw new ValidationException([], 'Jurnal penjualan tidak ditemukan.');
+        }
+        if ((string) $move['state'] !== 'posted') {
+            throw new ValidationException([], 'Jurnal penjualan tidak berstatus posted.');
+        }
+        $journalId = $move['journal_id'] !== null ? (int) $move['journal_id'] : 0;
+        if ($journalId <= 0) {
+            $journal = (new Query())
+                ->from('accounts_journals')
+                ->where(['type' => 'sale'])
+                ->andWhere(['or', ['company_id' => $d['company_id']], ['company_id' => null]])
+                ->orderBy(['id' => SORT_ASC])
+                ->one();
+            if (!$journal) {
+                $journal = (new Query())->from('accounts_journals')->where(['type' => 'general'])->orderBy(['id' => SORT_ASC])->one();
+            }
+            if (!$journal) {
+                throw new ValidationException([], 'Jurnal penjualan belum tersedia.');
+            }
+            $journalId = (int) $journal['id'];
+        }
+
+        $lines = $this->buildSaleLines($d);
+        $paymentState = $d['receivable'] > 0.0001 ? 'not_paid' : 'paid';
+
+        $db->createCommand()->delete('accounts_account_move_lines', ['move_id' => $moveId])->execute();
+        $db->createCommand()->update('accounts_account_moves', [
+            'journal_id' => $journalId,
+            'partner_id' => $d['partner_id'],
+            'payment_state' => $paymentState,
+            'date' => $d['date'],
+            'invoice_date' => $d['date'],
+            'invoice_date_due' => $d['due_date'],
+            'amount_untaxed' => $d['dpp'],
+            'amount_tax' => $d['ppn_amount'],
+            'amount_total' => $d['total'],
+            'amount_residual' => $d['receivable'],
+            'amount_untaxed_signed' => $d['dpp'],
+            'amount_tax_signed' => $d['ppn_amount'],
+            'amount_total_signed' => $d['total'],
+            'amount_residual_signed' => $d['receivable'],
+            'updated_at' => $now,
+        ], ['id' => $moveId])->execute();
+        $this->insertSaleMoveLines($moveId, $journalId, $d, $lines);
+
+        return ['move_id' => $moveId, 'name' => (string) $move['name']];
     }
 
     private function resolveCompanyId($raw): int

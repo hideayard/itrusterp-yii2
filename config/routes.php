@@ -19,6 +19,8 @@ $rules = [
     // Snapshot TV JWS (dipakai server JWS Astro / klien offline).
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/jws-tv/snapshot', 'route' => 'v1/jws-tv/snapshot', 'verb' => ['GET', 'POST', 'PUT']],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/accounting/dashboard', 'route' => 'v1/account-dashboard/summary', 'verb' => 'GET'],
+    ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/accounting/transactions', 'route' => 'v1/transaction/index', 'verb' => 'GET'],
+    ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/accounting/transactions/<id:\d+>', 'route' => 'v1/transaction/view', 'verb' => 'GET'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/accounting/reports', 'route' => 'v1/report/summary', 'verb' => 'GET'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/accounting/cashflow', 'route' => 'v1/cashflow/summary', 'verb' => 'GET'],
     ['class' => 'yii\web\UrlRule', 'pattern' => 'admin/api/v1/accounting/cashflow/accounts', 'route' => 'v1/cashflow/accounts', 'verb' => 'GET'],

@@ -26,15 +26,63 @@ class PurchaseEntryService
 {
     public function create(array $input): array
     {
+        return $this->save(null, $input);
+    }
+
+    public function update(int $id, array $input): array
+    {
+        return $this->save($id, $input);
+    }
+
+    public function editBlockReason(int $id): ?string
+    {
+        $entry = (new Query())
+            ->from('purchases_entries')
+            ->where(['id' => $id, 'deleted_at' => null])
+            ->select(['id', 'move_id', 'payable_amount'])
+            ->one();
+        if (!$entry) {
+            throw new \yii\web\NotFoundHttpException('Resource not found.');
+        }
+
+        return MoveEditGuard::reason((int) ($entry['move_id'] ?? 0), (float) ($entry['payable_amount'] ?? 0));
+    }
+
+    private function save(?int $id, array $input): array
+    {
+        $existing = null;
+        if ($id !== null) {
+            $existing = (new Query())->from('purchases_entries')->where(['id' => $id, 'deleted_at' => null])->one();
+            if (!$existing) {
+                throw new \yii\web\NotFoundHttpException('Resource not found.');
+            }
+            $reason = $this->editBlockReason($id);
+            if ($reason !== null) {
+                throw new ValidationException([], $reason);
+            }
+            if (!empty($existing['asset_id'])) {
+                $asset = (new Query())->from('assets_assets')->where(['id' => (int) $existing['asset_id']])->select(['id', 'accumulated_depreciation'])->one();
+                if ($asset && (float) ($asset['accumulated_depreciation'] ?? 0) > 0.0001) {
+                    throw new ValidationException([], 'Aset sudah disusutkan — transaksi tidak bisa diedit.');
+                }
+            }
+        }
+
         $category = $this->resolveCategory($input['category'] ?? 'bahan_baku');
         $date = $this->normalizeDate((string) ($input['date'] ?? '')) ?? date('Y-m-d');
         if ($date > date('Y-m-d')) {
             throw new ValidationException(['date' => ['Tanggal pembelian tidak boleh di masa depan.']]);
         }
 
-        $companyId = $this->resolveCompanyId($input['company_id'] ?? null);
-        $currencyId = $this->resolveCurrencyId($companyId, $input['currency_id'] ?? null);
-        $creatorId = Yii::$app->access?->currentUserId();
+        $companyId = $existing !== null && $existing['company_id'] !== null
+            ? (int) $existing['company_id']
+            : $this->resolveCompanyId($input['company_id'] ?? null);
+        $currencyId = $existing !== null && $existing['currency_id'] !== null
+            ? (int) $existing['currency_id']
+            : $this->resolveCurrencyId($companyId, $input['currency_id'] ?? null);
+        $creatorId = $existing !== null && $existing['creator_id'] !== null
+            ? (int) $existing['creator_id']
+            : Yii::$app->access?->currentUserId();
         $now = date('Y-m-d H:i:s');
 
         $vendorName = trim((string) ($input['vendor_name'] ?? ''));
@@ -138,7 +186,7 @@ class PurchaseEntryService
             [$assetCategory, $assetAccountId, $usefulLife] = $this->resolveAssetSetup($assetCategoryId, $assetAccountId, $usefulLife);
         }
 
-        $entryName = SequenceService::next('purchases.entry.' . $companyId, null, [
+        $entryName = $existing !== null ? (string) $existing['name'] : SequenceService::next('purchases.entry.' . $companyId, null, [
             'name' => 'Pembelian',
             'prefix' => 'PB/%(year)/',
             'padding' => 5,
@@ -153,8 +201,8 @@ class PurchaseEntryService
         $transaction = $db->beginTransaction();
         try {
             $partnerId = $this->resolveVendor($vendorName, $saveVendor, $companyId, $creatorId);
-
-            $db->createCommand()->insert('purchases_entries', [
+            $existingAssetId = $existing !== null && !empty($existing['asset_id']) ? (int) $existing['asset_id'] : null;
+            $row = [
                 'name' => $entryName,
                 'date' => $date,
                 'category' => $category,
@@ -176,16 +224,39 @@ class PurchaseEntryService
                 'due_date' => $dueDate,
                 'non_sku_description' => $nonSkuDescription !== '' ? $nonSkuDescription : null,
                 'non_sku_value' => round($nonSkuValue, 4),
-                'asset_category_id' => $assetCategory['id'] ?? null,
-                'asset_account_id' => $assetAccountId,
+                'asset_id' => $existingAssetId,
+                'asset_category_id' => $category === PurchaseEntry::CATEGORY_ASET_TETAP ? ($assetCategory['id'] ?? null) : null,
+                'asset_account_id' => $category === PurchaseEntry::CATEGORY_ASET_TETAP ? $assetAccountId : null,
                 'inventory_account_id' => $inventoryAccountId,
                 'company_id' => $companyId,
                 'currency_id' => $currencyId,
                 'creator_id' => $creatorId,
                 'created_at' => $now,
                 'updated_at' => $now,
-            ])->execute();
-            $entryId = (int) $db->getLastInsertID();
+            ];
+
+            $affectedProducts = [];
+            if ($existing !== null) {
+                $entryId = (int) $existing['id'];
+                $oldItems = (new Query())
+                    ->from('purchases_entry_items')
+                    ->where(['entry_id' => $entryId])
+                    ->select(['kind', 'product_id', 'qty'])
+                    ->all();
+                foreach ($oldItems as $oldItem) {
+                    $pid = (int) ($oldItem['product_id'] ?? 0);
+                    if ((string) ($oldItem['kind'] ?? '') === PurchaseEntryItem::KIND_PRODUCT && $pid > 0 && (float) $oldItem['qty'] > 0) {
+                        $this->adjustStock($pid, -(float) $oldItem['qty'], $companyId, $creatorId);
+                        $affectedProducts[$pid] = true;
+                    }
+                }
+                $db->createCommand()->delete('purchases_entry_items', ['entry_id' => $entryId])->execute();
+                unset($row['name'], $row['company_id'], $row['currency_id'], $row['creator_id'], $row['created_at']);
+                $db->createCommand()->update('purchases_entries', $row, ['id' => $entryId])->execute();
+            } else {
+                $db->createCommand()->insert('purchases_entries', $row)->execute();
+                $entryId = (int) $db->getLastInsertID();
+            }
 
             $sort = 0;
             foreach ($items as $item) {
@@ -203,7 +274,12 @@ class PurchaseEntryService
                     );
                     $productId = $product['id'];
                     $item['name'] = $product['name'];
-                    $this->applyStockIn($productId, (float) $item['qty'], (float) $item['price_unit'], $companyId, $creatorId);
+                    if ($existing !== null) {
+                        $this->adjustStock($productId, (float) $item['qty'], $companyId, $creatorId);
+                        $affectedProducts[(int) $productId] = true;
+                    } else {
+                        $this->applyStockIn($productId, (float) $item['qty'], (float) $item['price_unit'], $companyId, $creatorId);
+                    }
                 }
 
                 $db->createCommand()->insert('purchases_entry_items', [
@@ -221,34 +297,64 @@ class PurchaseEntryService
                 ])->execute();
             }
 
-            if ($category === PurchaseEntry::CATEGORY_ASET_TETAP) {
-                $db->createCommand()->insert('assets_assets', [
-                    'name' => $assetName,
-                    'code' => $this->nextAssetCode($companyId),
-                    'category_id' => $assetCategory['id'],
-                    'partner_id' => $partnerId,
-                    'company_id' => $companyId,
-                    'currency_id' => $currencyId,
-                    'state' => 'in_use',
-                    'description' => $description !== '' ? $description : null,
-                    'acquisition_date' => $date,
-                    'acquisition_cost' => $dpp,
-                    'salvage_value' => 0,
-                    'accumulated_depreciation' => 0,
-                    'useful_life_months' => $usefulLife,
-                    'creator_id' => $creatorId,
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ])->execute();
-                $assetId = (int) $db->getLastInsertID();
-                $db->createCommand()->update('purchases_entries', ['asset_id' => $assetId], ['id' => $entryId])->execute();
-            } else {
-                $assetId = null;
+            if ($existing !== null) {
+                foreach (array_keys($affectedProducts) as $pid) {
+                    $this->recomputeProductCost((int) $pid);
+                }
             }
 
-            $move = $this->createPurchaseMove([
+            $assetId = $existingAssetId;
+            if ($category === PurchaseEntry::CATEGORY_ASET_TETAP) {
+                if ($assetId !== null) {
+                    $db->createCommand()->update('assets_assets', [
+                        'name' => $assetName,
+                        'category_id' => $assetCategory['id'],
+                        'partner_id' => $partnerId,
+                        'description' => $description !== '' ? $description : null,
+                        'acquisition_date' => $date,
+                        'acquisition_cost' => $dpp,
+                        'useful_life_months' => $usefulLife,
+                        'updated_at' => $now,
+                    ], ['id' => $assetId])->execute();
+                } else {
+                    $db->createCommand()->insert('assets_assets', [
+                        'name' => $assetName,
+                        'code' => $this->nextAssetCode($companyId),
+                        'category_id' => $assetCategory['id'],
+                        'partner_id' => $partnerId,
+                        'company_id' => $companyId,
+                        'currency_id' => $currencyId,
+                        'state' => 'in_use',
+                        'description' => $description !== '' ? $description : null,
+                        'acquisition_date' => $date,
+                        'acquisition_cost' => $dpp,
+                        'salvage_value' => 0,
+                        'accumulated_depreciation' => 0,
+                        'useful_life_months' => $usefulLife,
+                        'creator_id' => $creatorId,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ])->execute();
+                    $assetId = (int) $db->getLastInsertID();
+                }
+            } elseif ($assetId !== null) {
+                $schema = Yii::$app->db->getTableSchema('assets_assets', true);
+                if ($schema !== null && $schema->getColumn('deleted_at') !== null) {
+                    $db->createCommand()->update('assets_assets', ['deleted_at' => $now, 'updated_at' => $now], ['id' => $assetId])->execute();
+                } else {
+                    $db->createCommand()->delete('assets_assets', ['id' => $assetId])->execute();
+                }
+                $assetId = null;
+            }
+            $db->createCommand()->update('purchases_entries', [
+                'asset_id' => $assetId,
+                'updated_at' => $now,
+            ], ['id' => $entryId])->execute();
+
+            $moveData = [
                 'entry_name' => $entryName,
                 'date' => $date,
+                'due_date' => $dueDate,
                 'company_id' => $companyId,
                 'currency_id' => $currencyId,
                 'partner_id' => $partnerId,
@@ -266,7 +372,11 @@ class PurchaseEntryService
                 'cash_lines' => $cashLines,
                 'debit_account_id' => $category === PurchaseEntry::CATEGORY_BAHAN_BAKU ? $inventoryAccountId : $assetAccountId,
                 'payable_account_id' => $payableAccountId,
-            ]);
+            ];
+            $moveId = $existing !== null ? (int) ($existing['move_id'] ?? 0) : 0;
+            $move = $moveId > 0
+                ? $this->updatePurchaseMove($moveId, $moveData)
+                : $this->createPurchaseMove($moveData);
 
             $db->createCommand()->update('purchases_entries', [
                 'move_id' => $move['move_id'],
@@ -692,6 +802,87 @@ class PurchaseEntryService
         }
     }
 
+    /** Sesuaikan qty stok di lokasi internal (delta positif = masuk, negatif = keluar). */
+    private function adjustStock(int $productId, float $delta, int $companyId, ?int $creatorId): void
+    {
+        if (abs($delta) < 0.00001) {
+            return;
+        }
+        $db = Yii::$app->db;
+        $now = date('Y-m-d H:i:s');
+        $internalIds = (new Query())
+            ->from('inventories_locations')
+            ->where(['type' => 'internal', 'deleted_at' => null])
+            ->select('id')
+            ->column();
+        $locationId = (new Query())
+            ->from('inventories_locations')
+            ->where(['type' => 'internal', 'deleted_at' => null])
+            ->andWhere(['or', ['company_id' => $companyId], ['company_id' => null]])
+            ->select('id')
+            ->orderBy(['id' => SORT_ASC])
+            ->scalar();
+        if (!$locationId) {
+            $locationId = $internalIds[0] ?? null;
+        }
+        if (!$locationId) {
+            return;
+        }
+        $locationId = (int) $locationId;
+        $existing = (new Query())
+            ->from('inventories_product_quantities')
+            ->where([
+                'deleted_at' => null,
+                'product_id' => $productId,
+                'location_id' => $locationId,
+                'lot_id' => null,
+                'package_id' => null,
+            ])
+            ->select(['id', 'quantity'])
+            ->orderBy(['id' => SORT_ASC])
+            ->one();
+        if ($existing) {
+            $db->createCommand()->update('inventories_product_quantities', [
+                'quantity' => round((float) $existing['quantity'] + $delta, 4),
+                'updated_at' => $now,
+            ], ['id' => (int) $existing['id']])->execute();
+        } else {
+            $db->createCommand()->insert('inventories_product_quantities', [
+                'quantity' => round($delta, 4),
+                'reserved_quantity' => 0,
+                'incoming_at' => $now,
+                'product_id' => $productId,
+                'location_id' => $locationId,
+                'company_id' => $companyId,
+                'creator_id' => $creatorId,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ])->execute();
+        }
+    }
+
+    /** Hitung ulang HPP rata-rata tertimbang dari seluruh pembelian produk (stok keluar tidak mengubah HPP). */
+    private function recomputeProductCost(int $productId): void
+    {
+        $row = (new Query())
+            ->from(['i' => 'purchases_entry_items'])
+            ->innerJoin(['e' => 'purchases_entries'], 'e.id = i.entry_id')
+            ->where(['i.product_id' => $productId, 'i.kind' => PurchaseEntryItem::KIND_PRODUCT, 'e.deleted_at' => null])
+            ->select([
+                'qty' => 'COALESCE(SUM(i.qty), 0)',
+                'cost' => 'COALESCE(SUM(i.qty * i.price_unit), 0)',
+            ])
+            ->one();
+        $qty = (float) ($row['qty'] ?? 0);
+        if ($qty <= 0.00001) {
+            return;
+        }
+        Yii::$app->db->createCommand()->update('products_products', [
+            'cost' => round((float) ($row['cost'] ?? 0) / $qty, 4),
+            'updated_at' => date('Y-m-d H:i:s'),
+        ], ['id' => $productId])->execute();
+    }
+
     private function nextAssetCode(int $companyId): string
     {
         $id = SequenceService::next('assets.asset.' . $companyId, null, [
@@ -708,27 +899,8 @@ class PurchaseEntryService
         return $id;
     }
 
-    /** Buat jurnal in_invoice posted + baris kas/bank/hutang. */
-    private function createPurchaseMove(array $d): array
+    private function buildPurchaseLines(array $d): array
     {
-        $db = Yii::$app->db;
-        $now = date('Y-m-d H:i:s');
-
-        $journal = (new Query())
-            ->from('accounts_journals')
-            ->where(['type' => 'purchase'])
-            ->andWhere(['or', ['company_id' => $d['company_id']], ['company_id' => null]])
-            ->orderBy(['id' => SORT_ASC])
-            ->one();
-        if (!$journal) {
-            $journal = (new Query())->from('accounts_journals')->where(['type' => 'general'])->orderBy(['id' => SORT_ASC])->one();
-        }
-        if (!$journal) {
-            throw new ValidationException([], 'Jurnal pembelian belum tersedia.');
-        }
-        $journalId = (int) $journal['id'];
-        $name = AccountPoster::nextMoveName($journalId, (string) ($journal['code'] ?? 'BILL'), $d['date'], $d['company_id']);
-
         $lines = [];
         $lines[] = [
             'account_id' => (int) $d['debit_account_id'],
@@ -794,35 +966,13 @@ class PurchaseEntryService
             throw new ValidationException([], 'Jurnal pembelian tidak seimbang.');
         }
 
-        $paymentState = $d['payable'] > 0.0001 ? 'not_paid' : 'paid';
+        return $lines;
+    }
 
-        $db->createCommand()->insert('accounts_account_moves', [
-            'journal_id' => $journalId,
-            'company_id' => $d['company_id'],
-            'currency_id' => $d['currency_id'],
-            'partner_id' => $d['partner_id'],
-            'creator_id' => $d['creator_id'],
-            'name' => $name,
-            'reference' => $d['reference'],
-            'invoice_origin' => $d['entry_name'],
-            'state' => 'posted',
-            'move_type' => 'in_invoice',
-            'payment_state' => $paymentState,
-            'date' => $d['date'],
-            'invoice_date' => $d['date'],
-            'amount_untaxed' => $d['dpp'],
-            'amount_tax' => $d['ppn_amount'],
-            'amount_total' => $d['total'],
-            'amount_residual' => $d['payable'],
-            'amount_untaxed_signed' => $d['dpp'],
-            'amount_tax_signed' => $d['ppn_amount'],
-            'amount_total_signed' => $d['total'],
-            'amount_residual_signed' => $d['payable'],
-            'created_at' => $now,
-            'updated_at' => $now,
-        ])->execute();
-        $moveId = (int) $db->getLastInsertID();
-
+    private function insertPurchaseMoveLines(int $moveId, int $journalId, array $d, array $lines): void
+    {
+        $db = Yii::$app->db;
+        $now = date('Y-m-d H:i:s');
         foreach ($lines as $line) {
             $balance = round($line['debit'] - $line['credit'], 4);
             $amount = max($line['debit'], $line['credit']);
@@ -854,8 +1004,116 @@ class PurchaseEntryService
                 'updated_at' => $now,
             ])->execute();
         }
+    }
+
+    /** Buat jurnal in_invoice posted + baris kas/bank/hutang. */
+    private function createPurchaseMove(array $d): array
+    {
+        $db = Yii::$app->db;
+        $now = date('Y-m-d H:i:s');
+
+        $journal = (new Query())
+            ->from('accounts_journals')
+            ->where(['type' => 'purchase'])
+            ->andWhere(['or', ['company_id' => $d['company_id']], ['company_id' => null]])
+            ->orderBy(['id' => SORT_ASC])
+            ->one();
+        if (!$journal) {
+            $journal = (new Query())->from('accounts_journals')->where(['type' => 'general'])->orderBy(['id' => SORT_ASC])->one();
+        }
+        if (!$journal) {
+            throw new ValidationException([], 'Jurnal pembelian belum tersedia.');
+        }
+        $journalId = (int) $journal['id'];
+        $name = AccountPoster::nextMoveName($journalId, (string) ($journal['code'] ?? 'BILL'), $d['date'], $d['company_id']);
+        $lines = $this->buildPurchaseLines($d);
+        $paymentState = $d['payable'] > 0.0001 ? 'not_paid' : 'paid';
+
+        $db->createCommand()->insert('accounts_account_moves', [
+            'journal_id' => $journalId,
+            'company_id' => $d['company_id'],
+            'currency_id' => $d['currency_id'],
+            'partner_id' => $d['partner_id'],
+            'creator_id' => $d['creator_id'],
+            'name' => $name,
+            'reference' => $d['reference'],
+            'invoice_origin' => $d['entry_name'],
+            'state' => 'posted',
+            'move_type' => 'in_invoice',
+            'payment_state' => $paymentState,
+            'date' => $d['date'],
+            'invoice_date' => $d['date'],
+            'invoice_date_due' => $d['due_date'] ?? null,
+            'amount_untaxed' => $d['dpp'],
+            'amount_tax' => $d['ppn_amount'],
+            'amount_total' => $d['total'],
+            'amount_residual' => $d['payable'],
+            'amount_untaxed_signed' => $d['dpp'],
+            'amount_tax_signed' => $d['ppn_amount'],
+            'amount_total_signed' => $d['total'],
+            'amount_residual_signed' => $d['payable'],
+            'created_at' => $now,
+            'updated_at' => $now,
+        ])->execute();
+        $moveId = (int) $db->getLastInsertID();
+        $this->insertPurchaseMoveLines($moveId, $journalId, $d, $lines);
 
         return ['move_id' => $moveId, 'name' => $name];
+    }
+
+    private function updatePurchaseMove(int $moveId, array $d): array
+    {
+        $db = Yii::$app->db;
+        $now = date('Y-m-d H:i:s');
+        $move = (new Query())->from('accounts_account_moves')->where(['id' => $moveId])->one();
+        if (!$move) {
+            throw new ValidationException([], 'Jurnal pembelian tidak ditemukan.');
+        }
+        if ((string) $move['state'] !== 'posted') {
+            throw new ValidationException([], 'Jurnal pembelian tidak berstatus posted.');
+        }
+        $journalId = $move['journal_id'] !== null ? (int) $move['journal_id'] : 0;
+        if ($journalId <= 0) {
+            $journal = (new Query())
+                ->from('accounts_journals')
+                ->where(['type' => 'purchase'])
+                ->andWhere(['or', ['company_id' => $d['company_id']], ['company_id' => null]])
+                ->orderBy(['id' => SORT_ASC])
+                ->one();
+            if (!$journal) {
+                $journal = (new Query())->from('accounts_journals')->where(['type' => 'general'])->orderBy(['id' => SORT_ASC])->one();
+            }
+            if (!$journal) {
+                throw new ValidationException([], 'Jurnal pembelian belum tersedia.');
+            }
+            $journalId = (int) $journal['id'];
+        }
+
+        $lines = $this->buildPurchaseLines($d);
+        $paymentState = $d['payable'] > 0.0001 ? 'not_paid' : 'paid';
+
+        $db->createCommand()->delete('accounts_account_move_lines', ['move_id' => $moveId])->execute();
+        $db->createCommand()->update('accounts_account_moves', [
+            'journal_id' => $journalId,
+            'partner_id' => $d['partner_id'],
+            'reference' => $d['reference'],
+            'payment_state' => $paymentState,
+            'date' => $d['date'],
+            'invoice_date' => $d['date'],
+            'invoice_date_due' => $d['due_date'] ?? null,
+            'amount_untaxed' => $d['dpp'],
+            'amount_tax' => $d['ppn_amount'],
+            'amount_total' => $d['total'],
+            'amount_residual' => $d['payable'],
+            'amount_untaxed_signed' => $d['dpp'],
+            'amount_tax_signed' => $d['ppn_amount'],
+            'amount_total_signed' => $d['total'],
+            'amount_residual_signed' => $d['payable'],
+            'updated_at' => $now,
+        ], ['id' => $moveId])->execute();
+        $this->insertPurchaseMoveLines($moveId, $journalId, $d, $lines);
+
+        return ['move_id' => $moveId, 'name' => (string) $move['name']];
     }
 
     private function normalizeDate(string $value): ?string

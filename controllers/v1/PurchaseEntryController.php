@@ -34,6 +34,27 @@ class PurchaseEntryController extends ResourceController
         ];
     }
 
+    public function actionUpdate($id)
+    {
+        $cfg = $this->cfg();
+        $this->resolveParentIfNested($cfg);
+        $this->authorize('update', $cfg);
+
+        $body = Yii::$app->request->getBodyParams();
+        if (!is_array($body)) {
+            $body = [];
+        }
+
+        $result = (new PurchaseEntryService())->update((int) $id, $body);
+        $model = $this->findModel($cfg, $result['id']);
+
+        return [
+            'data' => $this->serialize($model, $cfg, true),
+            'entry' => $result,
+            'message' => 'Pembelian berhasil diperbarui.',
+        ];
+    }
+
     public function actionView($id)
     {
         $cfg = $this->cfg();
