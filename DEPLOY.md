@@ -280,6 +280,7 @@ Migrasi yang tersedia di `docker/mysql/`:
 | `migrate-expenses.sql` | tabel modul Expenses (`expenses_categories`, `expenses_expenses`) |
 | `migrate-payroll.sql` | tabel modul Payroll (komponen, gaji karyawan, slip gaji + rincian) |
 | `migrate-assets.sql` | tabel modul Aset (`assets_categories`, `assets_assets`) + seed kategori bergerak/tidak bergerak |
+| `migrate-opening-assets.sql` | kolom `assets_assets.opening_move_id` (aset tetap dari wizard Setup Saldo Awal) |
 | `migrate-funds.sql` | tabel modul Dana (`funds_accounts`, `funds_transactions`, `funds_requests`) + seed dana accounting/kas |
 | `migrate-expense-planning.sql` | kolom perencanaan/realisasi di `expenses_expenses` (`actual_amount`, `fund_committed_amount`, `returned_amount`, `fund_request_id`, `settled_at`) |
 | `migrate-expense-type.sql` | kolom `type` di `expenses_expenses` (`employee` = harian/karyawan, `asset_repair` = perbaikan aset) — dipakai filter & dashboard |
@@ -287,6 +288,9 @@ Migrasi yang tersedia di `docker/mysql/`:
 | `migrate-user-sidebar-order.sql` | kolom `user_settings.sidebar_order` (JSON urutan menu + sub menu yang disembunyikan) untuk `/settings/sidebar` |
 | `migrate-module-plugins.sql` | baris `plugins` untuk modul yang belum ada (expenses, payroll, funds, assets, chatter, system, master) agar aktif/nonaktif modul di `/settings` tersambung ke `plugins.is_active` |
 | `migrate-journal-soft-delete.sql` | kolom `deleted_at` pada tabel jurnal (`accounts_account_move_lines`, `accounts_account_moves`, `accounts_journals`) |
+| `migrate-tax-entries.sql` | kolom pajak PPN/PPh di `sales_entries` & `purchases_entries` (`ppn_persen`, `ppn_bulat`, `ppn_amount`, `pph22_*`, `pph23_*`) |
+| `migrate-tax-expenses.sql` | kolom pajak & tautan penjualan di `expenses_expenses` (`ppn_*`, `pph23_*`, `sale_entry_id`) |
+| `migrate-account-transfers.sql` | tabel `account_transfers` (riwayat transfer rekening + `move_id`) |
 
 > **Kalau `/expenses` di frontend menjawab `500 Server Error`** di server: kolom
 > perencanaan/realisasi (`actual_amount`, `fund_committed_amount`, `returned_amount`,

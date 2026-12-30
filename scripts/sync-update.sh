@@ -124,11 +124,15 @@ if [ "$DO_MIGRATE" = "1" ]; then
 
   for file in "${migrations[@]}"; do
     printf '  → %s\n' "$file"
-    # Urutan abjad otomatis (assets, currency-idr, expense-planning,
-    # expense-type, expenses, funds, journal-soft-delete, module-plugins,
-    # payment-status, payroll, soft-delete, user-settings). Semua idempoten;
-    # migrate-expense-planning.sql dan migrate-expense-type.sql melewati diri
-    # sendiri bila tabel expenses_expenses belum ada, jadi urutan ini aman.
+    # Urutan abjad otomatis — semua idempoten dan saling aman:
+    #   account-transfers, assets, currency-idr, database-master,
+    #   expense-planning, expense-type, expenses, funds,
+    #   journal-soft-delete, jws-tv, module-plugins, opening-assets,
+    #   payment-status, payroll, pos-product-flag, purchase-entries,
+    #   sales-expense-direct, soft-delete, tax-entries, tax-expenses,
+    #   user-settings, user-sidebar-order.
+    # migrate-expense-planning/type, tax-entries, dan tax-expenses
+    # melewati diri sendiri bila tabel dasarnya belum ada (jadi urutan ini aman).
     db_sql < "$file"
   done
 else

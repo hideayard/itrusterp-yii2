@@ -47,11 +47,23 @@ class SalesEntryService
         $shipping = $this->number($input['shipping'] ?? 0, 'shipping');
         $transactionFee = $this->number($input['transaction_fee'] ?? 0, 'transaction_fee');
         $marketplaceFee = $this->number($input['marketplace_fee'] ?? 0, 'marketplace_fee');
-        foreach (['discount' => $discount, 'shipping' => $shipping, 'transaction_fee' => $transactionFee, 'marketplace_fee' => $marketplaceFee] as $field => $value) {
+        $ppnPersen = $this->number($input['ppn_persen'] ?? 0, 'ppn_persen');
+        $pph22Persen = $this->number($input['pph22_persen'] ?? 0, 'pph22_persen');
+        $pph23Persen = $this->number($input['pph23_persen'] ?? 0, 'pph23_persen');
+        foreach ([
+            'discount' => $discount,
+            'shipping' => $shipping,
+            'transaction_fee' => $transactionFee,
+            'marketplace_fee' => $marketplaceFee,
+            'ppn_persen' => $ppnPersen,
+            'pph22_persen' => $pph22Persen,
+            'pph23_persen' => $pph23Persen,
+        ] as $field => $value) {
             if ($value < 0) {
-                throw new ValidationException([$field => ['Nilai penyesuaian tidak boleh negatif.']]);
+                throw new ValidationException([$field => ['Nilai penyesuaian/pajak tidak boleh negatif.']]);
             }
         }
+        $ppnBulat = array_key_exists('ppn_bulat', $input) ? $this->toBool($input['ppn_bulat']) : true;
 
         $items = $this->normalizeItems($input['items'] ?? []);
         if ($items === []) {
@@ -66,10 +78,16 @@ class SalesEntryService
         if ($discount > $grossSales + 0.0001) {
             throw new ValidationException(['discount' => ['Diskon melebihi total penjualan.']]);
         }
-        $total = round(max(0.0, $grossSales - $discount + $shipping + $transactionFee), 4);
-        if ($total <= 0) {
+        $dpp = round(max(0.0, $grossSales - $discount + $shipping + $transactionFee), 4);
+        if ($dpp <= 0) {
             throw new ValidationException(['total' => ['Total penjualan harus lebih dari nol.']]);
         }
+        $tax = TaxCalculator::forSale($dpp, $ppnPersen, $ppnBulat, $pph22Persen, $pph23Persen);
+        $ppnAmount = $tax['ppn'];
+        $pph22Amount = $tax['pph22'];
+        $pph23Amount = $tax['pph23'];
+        $total = $tax['total'];
+        $grossDue = $tax['gross_due'];
         if ($marketplaceFee > $total + 0.0001) {
             throw new ValidationException(['marketplace_fee' => ['Potongan marketplace melebihi total penjualan.']]);
         }
@@ -78,13 +96,13 @@ class SalesEntryService
         if ($paid < 0) {
             throw new ValidationException(['paid_amount' => ['Uang masuk tidak boleh negatif.']]);
         }
-        if ($paid > $total + 0.0001) {
-            throw new ValidationException(['paid_amount' => ['Uang masuk melebihi total penjualan.']]);
+        if ($paid > $grossDue + 0.0001) {
+            throw new ValidationException(['paid_amount' => ['Uang masuk melebihi jumlah yang harus dibayar pelanggan.']]);
         }
         $paid = round($paid, 4);
 
-        $netSettle = round(max(0.0, $total - $marketplaceFee), 4);
-        $ratio = $total > 0 ? min(1.0, $paid / $total) : 0.0;
+        $netSettle = round(max(0.0, $grossDue - $marketplaceFee), 4);
+        $ratio = $grossDue > 0 ? min(1.0, $paid / $grossDue) : 0.0;
         $cashReceived = round($netSettle * $ratio, 4);
         $receivable = round(max(0.0, $netSettle - $cashReceived), 4);
 
@@ -106,13 +124,16 @@ class SalesEntryService
         $cogsAccountId = $this->resolveCogsAccount();
         $inventoryAccountId = $this->resolveInventoryAccount();
         $marketplaceAccountId = $marketplaceFee > 0.0001 ? $this->resolveMarketplaceAccount() : null;
+        $vatOutAccountId = $ppnAmount > 0.0001 ? TaxAccounts::outputVat() : null;
+        $pph22AccountId = $pph22Amount > 0.0001 ? TaxAccounts::prepaidPph22() : null;
+        $pph23AccountId = $pph23Amount > 0.0001 ? TaxAccounts::prepaidPph23() : null;
 
         $hppTotal = 0.0;
         foreach ($items as $item) {
             $hppTotal += $item['hpp_subtotal'];
         }
         $hppTotal = round($hppTotal, 4);
-        $grossProfit = round($total - $hppTotal, 4);
+        $grossProfit = round($dpp - $hppTotal, 4);
 
         $entryName = SequenceService::next('sales.entry.' . $companyId, null, [
             'name' => 'Penjualan',
@@ -142,6 +163,13 @@ class SalesEntryService
                 'shipping' => round($shipping, 4),
                 'transaction_fee' => round($transactionFee, 4),
                 'marketplace_fee' => round($marketplaceFee, 4),
+                'ppn_persen' => round($ppnPersen, 4),
+                'ppn_bulat' => $ppnBulat ? 1 : 0,
+                'ppn_amount' => $ppnAmount,
+                'pph22_persen' => round($pph22Persen, 4),
+                'pph22_amount' => $pph22Amount,
+                'pph23_persen' => round($pph23Persen, 4),
+                'pph23_amount' => $pph23Amount,
                 'total' => $total,
                 'paid_amount' => $paid,
                 'cash_received' => $cashReceived,
@@ -189,10 +217,17 @@ class SalesEntryService
                 'partner_id' => $partnerId,
                 'creator_id' => $creatorId,
                 'description' => $description,
+                'dpp' => $dpp,
                 'total' => $total,
                 'cash_received' => $cashReceived,
                 'receivable' => $receivable,
                 'marketplace_fee' => round($marketplaceFee, 4),
+                'ppn_amount' => $ppnAmount,
+                'vat_account_id' => $vatOutAccountId,
+                'pph22_amount' => $pph22Amount,
+                'pph22_account_id' => $pph22AccountId,
+                'pph23_amount' => $pph23Amount,
+                'pph23_account_id' => $pph23AccountId,
                 'hpp_total' => $hppTotal,
                 'cash_account_id' => $cashAccountId,
                 'receivable_account_id' => $receivableAccountId,
@@ -222,6 +257,9 @@ class SalesEntryService
             'paid_amount' => $paid,
             'cash_received' => $cashReceived,
             'receivable_amount' => $receivable,
+            'ppn_amount' => $ppnAmount,
+            'pph22_amount' => $pph22Amount,
+            'pph23_amount' => $pph23Amount,
             'hpp_total' => $hppTotal,
         ];
     }
@@ -514,6 +552,26 @@ class SalesEntryService
                 'amount_residual' => $d['receivable'],
             ];
         }
+        if ($d['pph22_amount'] > 0.0001) {
+            $lines[] = [
+                'account_id' => (int) $d['pph22_account_id'],
+                'debit' => $d['pph22_amount'],
+                'credit' => 0.0,
+                'name' => 'PPh 22 dipungut pelanggan ' . $d['entry_name'],
+                'display_type' => 'tax',
+                'amount_residual' => 0.0,
+            ];
+        }
+        if ($d['pph23_amount'] > 0.0001) {
+            $lines[] = [
+                'account_id' => (int) $d['pph23_account_id'],
+                'debit' => $d['pph23_amount'],
+                'credit' => 0.0,
+                'name' => 'PPh 23 dipotong pelanggan ' . $d['entry_name'],
+                'display_type' => 'tax',
+                'amount_residual' => 0.0,
+            ];
+        }
         if ($d['marketplace_fee'] > 0.0001) {
             $lines[] = [
                 'account_id' => (int) $d['marketplace_account_id'],
@@ -527,11 +585,21 @@ class SalesEntryService
         $lines[] = [
             'account_id' => (int) $d['revenue_account_id'],
             'debit' => 0.0,
-            'credit' => $d['total'],
+            'credit' => $d['dpp'],
             'name' => $d['description'],
             'display_type' => 'product',
             'amount_residual' => 0.0,
         ];
+        if ($d['ppn_amount'] > 0.0001) {
+            $lines[] = [
+                'account_id' => (int) $d['vat_account_id'],
+                'debit' => 0.0,
+                'credit' => $d['ppn_amount'],
+                'name' => 'PPN Keluaran ' . $d['entry_name'],
+                'display_type' => 'tax',
+                'amount_residual' => 0.0,
+            ];
+        }
         if ($d['hpp_total'] > 0.0001) {
             $lines[] = [
                 'account_id' => (int) $d['cogs_account_id'],
@@ -578,12 +646,12 @@ class SalesEntryService
             'date' => $d['date'],
             'invoice_date' => $d['date'],
             'invoice_date_due' => $d['due_date'],
-            'amount_untaxed' => $d['total'],
-            'amount_tax' => 0,
+            'amount_untaxed' => $d['dpp'],
+            'amount_tax' => $d['ppn_amount'],
             'amount_total' => $d['total'],
             'amount_residual' => $d['receivable'],
-            'amount_untaxed_signed' => $d['total'],
-            'amount_tax_signed' => 0,
+            'amount_untaxed_signed' => $d['dpp'],
+            'amount_tax_signed' => $d['ppn_amount'],
             'amount_total_signed' => $d['total'],
             'amount_residual_signed' => $d['receivable'],
             'created_at' => $now,

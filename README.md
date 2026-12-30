@@ -124,8 +124,8 @@ Semua di bawah prefix `/admin/api/v1` (sama persis dengan `routes/api.php` tiap 
 | Sales orders | full CRUD `sales/orders` (payload `lines` & `sales_order_tags`) + `POST {id}/confirm`, `{id}/cancel`, `{id}/set-as-quotation`, `{id}/toggle-lock`, **`{id}/invoice`**; `GET {id}/invoices` | ya |
 | **Database Customer/Vendor** | `GET database/customers` · `database/vendors` — ringkasan omzet/total belanja, laba, piutang/hutang, jatuh tempo; filter `q`, `sort` (abjad/omzet/laba/piutang/jatuh_tempo), `from`, `to`. CRUD lewat `partners/partners` (field `contact_text`, `nitku`, `tax_id`, `street1`, `comment`, `customer_rank`/`supplier_rank`) | baru |
 | **Database Proyek** | `projects/projects` kini punya field `code`, `contract_value`, `budget_amount` (dipakai halaman `/database/proyek`) | baru |
-| **Penjualan langsung** | `GET sales/entries` (+ `/{id}` + `journal_lines`), `POST sales/entries` (jurnal `out_invoice` posted, stok+HPP, piutang, customer baru) | baru |
-| **Pembelian langsung** | `GET purchases/entries` (+ `/{id}` + `journal_lines`), `POST purchases/entries` (jurnal `in_invoice` posted, persediaan/aset tetap, HPP rata-rata, vendor, hutang) | baru |
+| **Penjualan langsung** | `GET sales/entries` (+ `/{id}` + `journal_lines`), `POST sales/entries` (jurnal `out_invoice` posted, stok+HPP, piutang, customer baru, **PPN Keluaran + PPh 22/PPh 23 dipungut pelanggan**) | baru |
+| **Pembelian langsung** | `GET purchases/entries` (+ `/{id}` + `journal_lines`), `POST purchases/entries` (jurnal `in_invoice` posted, persediaan/aset tetap, HPP rata-rata, vendor, hutang, **PPN Masukan + PPh 23 dipotong dari vendor**) | baru |
 | Sales order lines | `GET .../sales/orders/{order_id}/lines` dan `/{id}` (read-only) | tidak |
 | Sales order invoices | `GET .../sales/orders/{order_id}/invoices` (read-only, dari `accounts_account_moves`) | — |
 | Sales order deliveries | `GET .../sales/orders/{order_id}/deliveries` (read-only, dari `inventories_operations`) | — |
@@ -158,7 +158,8 @@ Semua di bawah prefix `/admin/api/v1` (sama persis dengan `routes/api.php` tiap 
 | Accounting documents | `GET accounts/invoices` · `bills` · `credit-notes` · `refunds` (+ `/{id}`, include `lines`); posting: `POST accounts/invoices/{id}/post` · `{id}/reset-to-draft`, `POST accounts/bills/{id}/post` · `{id}/reset-to-draft`; pembayaran: `POST accounts/invoices/{id}/register-payment` · `reverse` · `write-off` (juga `accounts/bills/...`) | tidak |
 | Accounting reports | `GET accounting/reports?from=&to=` — laba rugi, neraca + cek seimbang, perubahan ekuitas, rasio, diagnostik jurnal | baru |
 | Accounting cashflow | `GET accounting/cashflow` · `accounts` · `entries`; dashboard: `GET accounting/dashboard` | ya |
-| **Expenses / Pengeluaran langsung** | full CRUD `expenses/categories` · `expenses/expenses`; `POST expenses/expenses/direct` (kategori operasional/pajak/prive/pinjaman, multi rekening, hutang, jurnal posted, expense `paid`); transisi `{id}/submit` · `approve` · `reject` · `pay` · `cancel` · `draft`; `GET expenses/expenses/{id}` menyertakan `journal_lines` | baru |
+| **Transfer Rekening** | `GET/POST accounting/transfers` (+ `/{id}`) — pindah dana antar akun kas/bank: Dr tujuan / Cr asal (+ biaya admin: Dr beban / Cr asal), riwayat + jurnal posted; halaman `/accounting/transfers` menampilkan **saldo tiap rekening** (`accounting/cashflow/accounts`) dan preview jurnal dengan **saldo sebelum & sesudah** masing-masing rekening | baru |
+| **Expenses / Pengeluaran langsung** | full CRUD `expenses/categories` · `expenses/expenses`; `POST expenses/expenses/direct` (kategori operasional/pajak/prive/pinjaman/bunga, multi rekening, hutang, **PPN Masukan + PPh 23**, pinjaman wajib bayar penuh, penarikan owner berhutang → Hutang Pemilik, **tautan biaya langsung ke penjualan** `sale_entry_id`, jurnal posted, expense `paid`); transisi `{id}/submit` · `approve` · `reject` · `pay` · `cancel` · `draft`; `GET expenses/expenses/{id}` menyertakan `journal_lines` | baru |
 | **Aset & penyusutan** | CRUD `assets/categories` · `assets/assets`; `POST assets/assets/depreciate` (`period: YYYY-MM`) — jurnal penyusutan bulanan idempoten | baru |
 | Projects | full CRUD `projects/projects` (payload `tags`) (+ restore/force) | ya |
 | Project tasks | full CRUD `projects/tasks` (payload `users`, `tags`) (+ restore/force) | ya |
@@ -238,7 +239,10 @@ Semua di bawah prefix `/admin/api/v1` (sama persis dengan `routes/api.php` tiap 
 - `docker/mysql/migrate-sales-expense-direct.sql` — tabel `sales_entries` + items, kolom `expenses_expenses.partner_id/employee_name/move_id/due_date`.
 - `docker/mysql/migrate-database-master.sql` — `partners_partners.nitku/contact_text`, `projects_projects.code/contract_value/budget_amount`, backfill `customer_rank`/`supplier_rank` dari transaksi lama.
 - `docker/mysql/migrate-pos-product-flag.sql` — memastikan `products_products.available_in_pos` ada dan menormalkan data: hanya produk yang terhubung ke kategori POS yang ditandai POS.
-- Service: `SalesEntryService`, `PurchaseEntryService`, `DirectExpenseService`, `AccountPoster`, `PaymentRegistrar`, `AssetDepreciationService`; `DatabaseController` untuk ringkasan Customer/Vendor.
+- `docker/mysql/migrate-account-transfers.sql` — tabel `account_transfers` (riwayat transfer antar rekening kas/bank + `move_id`).
+- `docker/mysql/migrate-tax-entries.sql` — kolom pajak PPN/PPh di `sales_entries` & `purchases_entries` (`ppn_persen`, `ppn_bulat`, `ppn_amount`, `pph22_*`, `pph23_*`).
+- `docker/mysql/migrate-tax-expenses.sql` — kolom pajak (`ppn_*`, `pph23_*`) & `sale_entry_id` di `expenses_expenses`.
+- Service: `SalesEntryService`, `PurchaseEntryService`, `DirectExpenseService`, `CashTransferService`, `AccountPoster`, `PaymentRegistrar`, `AssetDepreciationService`; `DatabaseController` untuk ringkasan Customer/Vendor.
 
 ## 6. Parameter Query (list)
 
@@ -1020,7 +1024,34 @@ Efek soft delete: produk hilang dari daftar Products, katalog POS, dashboard, da
 tautan `pos_category_products` ikut dihapus. Produk masih bisa dipulihkan lewat
 `POST /admin/api/v1/products/products/{id}/restore` (tautan kategori POS perlu ditambahkan ulang).
 
-## 21. Pengaturan & Urutan Sidebar per Pengguna (`/settings/sidebar`)
+## 21. Setup Saldo Awal (Wizard Pembukuan)
+
+Halaman `/accounting/opening-balance` (alias `/accounting/saldo-awal`) mengikuti wizard
+**Setup Saldo Awal** aplikasi finance:
+
+- **Aset Lancar** — isi saldo debit per akun (`asset_cash`, `asset_receivable`, `asset_current`, dll).
+- **Aset Tetap** — tambah baris aset (nama, kategori, harga perolehan, tanggal beli, masa pakai,
+  akumulasi penyusutan); baris disimpan di `assets_assets` dengan `opening_move_id`.
+- **Liabilitas** — isi saldo kredit per akun liabilitas.
+- **Rincian Hutang / Piutang** (opsional) — per pemasok/pelanggan dengan akun, nominal, dan jatuh tempo;
+  jumlah rincian harus sama dengan nominal akunnya (atau kosongkan nominal akun agar diambil dari rincian).
+  Rincian disimpan sebagai baris jurnal (`reference = 'Saldo awal detail'`, `name` = pihak, `date_maturity`).
+- **Auto-balance** ke akun ekuitas Modal Pemilik (`Capital`/`Modal`), sehingga total debit = kredit.
+- Jika jurnal saldo awal sudah ada, halaman masuk **mode koreksi**: menyimpan akan memperbarui jurnal
+  pembuka yang sama (bukan membuat baru). Tombol **Hapus** menghapus jurnal pembuka + aset tetap terkait.
+
+Endpoint:
+
+| Method | Path | Keterangan |
+|---|---|---|
+| `GET` | `/admin/api/v1/accounting/opening-balance` | Ambil jurnal saldo awal + saldo akun, aset tetap, rincian hutang/piutang. |
+| `POST` | `/admin/api/v1/accounting/opening-balance` | Buat / koreksi jurnal pembuka (`date`, `assets`, `liabilities`, `fixed_assets`, `payables`, `receivables`). |
+| `DELETE` | `/admin/api/v1/accounting/opening-balance` | Hapus jurnal pembuka dan aset tetap terkait. |
+
+Migrasi: `docker/mysql/migrate-opening-assets.sql` (menambah `assets_assets.opening_move_id`).
+Frontend: `aureuserp-astro/src/pages/accounting/opening-balance.astro`, proxy `src/pages/api/opening-balance.ts`.
+
+## 22. Pengaturan & Urutan Sidebar per Pengguna (`/settings/sidebar`)
 
 Preferensi UI disimpan per pengguna di tabel **`user_settings`** (satu baris per `user_id`),
 diakses lewat endpoint:

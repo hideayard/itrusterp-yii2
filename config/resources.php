@@ -44,6 +44,7 @@ use app\models\InventoryMove;
 use app\models\InventoryOperation;
 use app\components\hooks\LocationHook;
 use app\models\Account;
+use app\models\AccountTransfer;
 use app\models\Journal;
 use app\models\Tax;
 use app\models\TaxGroup;
@@ -573,7 +574,7 @@ return [
         'partial' => ['name', 'reference', 'receipt_reference', 'description'],
         'orPartial' => ['q' => ['name', 'reference', 'receipt_reference', 'description']],
         'sorts' => ['id', 'reference', 'name', 'date', 'amount', 'actual_amount', 'state', 'created_at'],
-        'includes' => ['category', 'employee', 'partner', 'company', 'currency', 'account', 'journal', 'approver', 'creator'],
+        'includes' => ['category', 'employee', 'partner', 'company', 'currency', 'account', 'journal', 'approver', 'creator', 'saleEntry'],
         'defaultIncludes' => ['category', 'employee'],
         'soft' => true,
         'extraRoutes' => [
@@ -1154,6 +1155,21 @@ return [
         'sorts' => ['id', 'name', 'invoice_date', 'invoice_date_due', 'amount_total', 'created_at'],
         'includes' => ['partner', 'currency', 'journal', 'company', 'creator', 'paymentTerm'],
         'soft' => false,
+    ],
+    'account-transfer' => [
+        'label' => 'Transfer Rekening',
+        'pattern' => 'accounting/transfers',
+        'model' => AccountTransfer::class,
+        'controller' => 'v1/account-transfer',
+        'permission' => 'account_journal',
+        'actions' => ['index', 'view', 'create'],
+        'exact' => ['id', 'from_account_id', 'to_account_id', 'admin_account_id', 'company_id', 'currency_id'],
+        'partial' => ['reference', 'description'],
+        'orPartial' => ['q' => ['reference', 'description']],
+        'sorts' => ['id', 'reference', 'date', 'amount', 'admin_fee', 'created_at'],
+        'includes' => ['fromAccount', 'toAccount', 'adminAccount', 'company', 'currency', 'creator'],
+        'defaultIncludes' => ['fromAccount', 'toAccount'],
+        'soft' => true,
     ],
 
     // ======================= PROJECTS =======================

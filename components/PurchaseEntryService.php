@@ -47,6 +47,11 @@ class PurchaseEntryService
             throw new ValidationException(['paid_amount' => ['Uang keluar tidak boleh negatif.']]);
         }
         $totalInput = $this->number($input['total'] ?? 0, 'total');
+        $ppnPersen = $this->number($input['ppn_persen'] ?? 0, 'ppn_persen');
+        $pph23Persen = $this->number($input['pph23_persen'] ?? 0, 'pph23_persen');
+        if ($ppnPersen < 0 || $pph23Persen < 0) {
+            throw new ValidationException(['ppn_persen' => ['Tarif pajak tidak boleh negatif.']]);
+        }
         $cashMode = (string) ($input['cash_mode'] ?? 'single') === 'multi' ? 'multi' : 'single';
         $nonSkuValue = $this->number($input['non_sku_value'] ?? 0, 'non_sku_value');
         if ($nonSkuValue < 0) {
@@ -74,11 +79,7 @@ class PurchaseEntryService
             if ($items === [] && $nonSkuValue <= 0 && $totalInput <= 0) {
                 throw new ValidationException(['total' => ['Isi produk/persediaan non-SKU atau nominal pembelian.']]);
             }
-            $total = $computedTotal > 0 ? $computedTotal : round($totalInput, 4);
-            if ($computedTotal > 0 && $totalInput > 0 && abs($computedTotal - $totalInput) > 0.01) {
-                // Total valuasi otomatis menjadi nominal invoice (sama seperti referensi).
-                $total = $computedTotal;
-            }
+            $dpp = $computedTotal > 0 ? $computedTotal : round($totalInput, 4);
             if ($nonSkuValue > 0) {
                 $items[] = [
                     'kind' => PurchaseEntryItem::KIND_NON_SKU,
@@ -89,15 +90,15 @@ class PurchaseEntryService
                     'price_unit' => round($nonSkuValue, 4),
                     'subtotal' => round($nonSkuValue, 4),
                 ];
-            } elseif ($items === [] && $total > 0) {
+            } elseif ($items === [] && $dpp > 0) {
                 $items[] = [
                     'kind' => PurchaseEntryItem::KIND_NON_SKU,
                     'product_id' => null,
                     'name' => $description !== '' ? $description : 'Pembelian persediaan',
                     'unit' => null,
                     'qty' => 1.0,
-                    'price_unit' => round($total, 4),
-                    'subtotal' => round($total, 4),
+                    'price_unit' => round($dpp, 4),
+                    'subtotal' => round($dpp, 4),
                 ];
             }
         } else {
@@ -107,17 +108,22 @@ class PurchaseEntryService
             if ($totalInput <= 0) {
                 throw new ValidationException(['total' => ['Nominal pembelian aset harus lebih dari nol.']]);
             }
-            $total = round($totalInput, 4);
+            $dpp = round($totalInput, 4);
         }
 
-        if ($total <= 0) {
+        if ($dpp <= 0) {
             throw new ValidationException(['total' => ['Nominal pembelian harus lebih dari nol.']]);
         }
-        if ($paid > $total + 0.0001) {
-            throw new ValidationException(['paid_amount' => ['Uang keluar melebihi nominal pembelian.']]);
+        $tax = TaxCalculator::forPurchase($dpp, $ppnPersen, $pph23Persen);
+        $ppnAmount = $tax['ppn'];
+        $pph23Amount = $tax['pph23'];
+        $total = $tax['total'];
+        $netDue = $tax['net_due'];
+        if ($paid > $netDue + 0.0001) {
+            throw new ValidationException(['paid_amount' => ['Uang keluar melebihi total pembelian setelah PPh dipotong.']]);
         }
         $paid = round($paid, 4);
-        $payable = round(max(0.0, $total - $paid), 4);
+        $payable = round(max(0.0, $netDue - $paid), 4);
 
         $cashLines = $this->resolveCashLines($input, $cashMode, $paid);
         $inventoryAccountId = $category === PurchaseEntry::CATEGORY_BAHAN_BAKU ? $this->inventoryAccountId() : null;
@@ -125,6 +131,8 @@ class PurchaseEntryService
         if ($payable > 0) {
             $payableAccountId = $this->resolvePayableAccount($input['payable_account_id'] ?? null);
         }
+        $vatAccountId = $ppnAmount > 0.0001 ? TaxAccounts::inputVat() : null;
+        $pph23AccountId = $pph23Amount > 0.0001 ? TaxAccounts::payablePph23() : null;
 
         if ($category === PurchaseEntry::CATEGORY_ASET_TETAP) {
             [$assetCategory, $assetAccountId, $usefulLife] = $this->resolveAssetSetup($assetCategoryId, $assetAccountId, $usefulLife);
@@ -156,6 +164,10 @@ class PurchaseEntryService
                 'tax_invoice_no' => $taxInvoiceNo !== '' ? $taxInvoiceNo : null,
                 'description' => $description !== '' ? $description : null,
                 'total' => $total,
+                'ppn_persen' => round($ppnPersen, 4),
+                'ppn_amount' => $ppnAmount,
+                'pph23_persen' => round($pph23Persen, 4),
+                'pph23_amount' => $pph23Amount,
                 'paid_amount' => $paid,
                 'payable_amount' => $payable,
                 'cash_mode' => $cashMode,
@@ -220,7 +232,7 @@ class PurchaseEntryService
                     'state' => 'in_use',
                     'description' => $description !== '' ? $description : null,
                     'acquisition_date' => $date,
-                    'acquisition_cost' => $total,
+                    'acquisition_cost' => $dpp,
                     'salvage_value' => 0,
                     'accumulated_depreciation' => 0,
                     'useful_life_months' => $usefulLife,
@@ -243,9 +255,14 @@ class PurchaseEntryService
                 'creator_id' => $creatorId,
                 'reference' => $reference !== '' ? $reference : null,
                 'description' => $description,
+                'dpp' => $dpp,
                 'total' => $total,
                 'paid' => $paid,
                 'payable' => $payable,
+                'ppn_amount' => $ppnAmount,
+                'vat_account_id' => $vatAccountId,
+                'pph23_amount' => $pph23Amount,
+                'pph23_account_id' => $pph23AccountId,
                 'cash_lines' => $cashLines,
                 'debit_account_id' => $category === PurchaseEntry::CATEGORY_BAHAN_BAKU ? $inventoryAccountId : $assetAccountId,
                 'payable_account_id' => $payableAccountId,
@@ -269,6 +286,8 @@ class PurchaseEntryService
             'move_name' => $move['name'],
             'asset_id' => $assetId ?? null,
             'total' => $total,
+            'ppn_amount' => $ppnAmount,
+            'pph23_amount' => $pph23Amount,
             'paid_amount' => $paid,
             'payable_amount' => $payable,
         ];
@@ -713,13 +732,24 @@ class PurchaseEntryService
         $lines = [];
         $lines[] = [
             'account_id' => (int) $d['debit_account_id'],
-            'debit' => $d['total'],
+            'debit' => $d['dpp'],
             'credit' => 0.0,
             'name' => $d['description'] !== '' ? $d['description'] : ('Pembelian ' . $d['entry_name']),
             'display_type' => 'product',
             'amount_residual' => 0.0,
             'reconciled' => 0,
         ];
+        if ($d['ppn_amount'] > 0.0001) {
+            $lines[] = [
+                'account_id' => (int) $d['vat_account_id'],
+                'debit' => $d['ppn_amount'],
+                'credit' => 0.0,
+                'name' => 'PPN Masukan ' . $d['entry_name'],
+                'display_type' => 'tax',
+                'amount_residual' => 0.0,
+                'reconciled' => 0,
+            ];
+        }
         foreach ($d['cash_lines'] as $cash) {
             $lines[] = [
                 'account_id' => (int) $cash['account_id'],
@@ -739,6 +769,17 @@ class PurchaseEntryService
                 'name' => 'Hutang pembelian ' . $d['entry_name'],
                 'display_type' => 'payment_term',
                 'amount_residual' => $d['payable'],
+                'reconciled' => 0,
+            ];
+        }
+        if ($d['pph23_amount'] > 0.0001) {
+            $lines[] = [
+                'account_id' => (int) $d['pph23_account_id'],
+                'debit' => 0.0,
+                'credit' => $d['pph23_amount'],
+                'name' => 'PPh 23 dipotong ' . $d['entry_name'],
+                'display_type' => 'tax',
+                'amount_residual' => 0.0,
                 'reconciled' => 0,
             ];
         }
@@ -769,12 +810,12 @@ class PurchaseEntryService
             'payment_state' => $paymentState,
             'date' => $d['date'],
             'invoice_date' => $d['date'],
-            'amount_untaxed' => $d['total'],
-            'amount_tax' => 0,
+            'amount_untaxed' => $d['dpp'],
+            'amount_tax' => $d['ppn_amount'],
             'amount_total' => $d['total'],
             'amount_residual' => $d['payable'],
-            'amount_untaxed_signed' => $d['total'],
-            'amount_tax_signed' => 0,
+            'amount_untaxed_signed' => $d['dpp'],
+            'amount_tax_signed' => $d['ppn_amount'],
             'amount_total_signed' => $d['total'],
             'amount_residual_signed' => $d['payable'],
             'created_at' => $now,

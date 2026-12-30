@@ -23,6 +23,7 @@ class DirectExpenseService
         'pajak' => ['label' => 'Pajak', 'code' => 'TAX'],
         'penarikan_owner' => ['label' => 'Penarikan Owner', 'code' => 'PRIVE'],
         'pinjaman_karyawan' => ['label' => 'Pinjaman Karyawan', 'code' => 'LOAN'],
+        'bunga' => ['label' => 'Bunga', 'code' => 'BUNGA'],
     ];
 
     public function create(array $input): array
@@ -47,25 +48,51 @@ class DirectExpenseService
             throw new ValidationException(['employee_name' => ['Nama karyawan wajib diisi untuk pinjaman karyawan.']]);
         }
 
-        $total = $this->number($input['total'] ?? 0, 'total');
-        if ($total <= 0) {
+        $dpp = $this->number($input['total'] ?? 0, 'total');
+        if ($dpp <= 0) {
             throw new ValidationException(['total' => ['Nominal pengeluaran harus lebih dari nol.']]);
         }
-        $total = round($total, 4);
+        $dpp = round($dpp, 4);
+        $ppnPersen = $this->number($input['ppn_persen'] ?? 0, 'ppn_persen');
+        $pph23Persen = $this->number($input['pph23_persen'] ?? 0, 'pph23_persen');
+        if ($ppnPersen < 0 || $pph23Persen < 0) {
+            throw new ValidationException(['ppn_persen' => ['Tarif pajak tidak boleh negatif.']]);
+        }
+        $tax = TaxCalculator::forPurchase($dpp, $ppnPersen, $pph23Persen);
+        $ppnAmount = $tax['ppn'];
+        $pph23Amount = $tax['pph23'];
+        $total = $tax['total'];
+        $netDue = $tax['net_due'];
+        $saleEntryId = $this->resolveSaleEntry($input['sale_entry_id'] ?? null);
+
         $paid = $this->number($input['paid_amount'] ?? 0, 'paid_amount');
         if ($paid < 0) {
             throw new ValidationException(['paid_amount' => ['Uang keluar tidak boleh negatif.']]);
         }
-        if ($paid > $total + 0.0001) {
-            throw new ValidationException(['paid_amount' => ['Uang keluar melebihi nominal pengeluaran.']]);
+        if ($paid > $netDue + 0.0001) {
+            throw new ValidationException(['paid_amount' => ['Uang keluar melebihi total pengeluaran setelah PPh dipotong.']]);
         }
         $paid = round($paid, 4);
-        $payable = round(max(0.0, $total - $paid), 4);
+        if ($category === 'pinjaman_karyawan' && $paid < $netDue - 0.0001) {
+            throw new ValidationException(['paid_amount' => ['Pinjaman karyawan wajib dibayar penuh dari kas/bank (tanpa hutang).']]);
+        }
+        $payable = round(max(0.0, $netDue - $paid), 4);
 
         $cashMode = (string) ($input['cash_mode'] ?? 'single') === 'multi' ? 'multi' : 'single';
         $cashLines = $this->resolveCashLines($input, $cashMode, $paid);
-        $accountId = $this->resolveExpenseAccount($category, $input['account_id'] ?? null);
-        $payableAccountId = $payable > 0.0001 ? $this->resolvePayableAccount($input['payable_account_id'] ?? null) : null;
+        $accountId = $saleEntryId !== null
+            ? $this->resolveDirectCostAccount()
+            : $this->resolveExpenseAccount($category, $input['account_id'] ?? null);
+        $payableAccountId = null;
+        if ($payable > 0.0001) {
+            $rawPayable = $input['payable_account_id'] ?? null;
+            $hasRawPayable = $rawPayable !== null && $rawPayable !== '' && (int) $rawPayable > 0;
+            $payableAccountId = $category === 'penarikan_owner' && !$hasRawPayable
+                ? $this->resolveOwnerPayableAccount()
+                : $this->resolvePayableAccount($rawPayable);
+        }
+        $vatAccountId = $ppnAmount > 0.0001 ? TaxAccounts::inputVat() : null;
+        $pph23AccountId = $pph23Amount > 0.0001 ? TaxAccounts::payablePph23() : null;
         $vendorName = trim((string) ($input['vendor_name'] ?? ''));
         $saveVendor = $this->toBool($input['save_vendor'] ?? false);
 
@@ -104,6 +131,11 @@ class DirectExpenseService
                 'date' => $date,
                 'due_date' => $dueDate,
                 'amount' => $total,
+                'ppn_persen' => round($ppnPersen, 4),
+                'ppn_amount' => $ppnAmount,
+                'pph23_persen' => round($pph23Persen, 4),
+                'pph23_amount' => $pph23Amount,
+                'sale_entry_id' => $saleEntryId,
                 'actual_amount' => $total,
                 'fund_committed_amount' => 0,
                 'returned_amount' => 0,
@@ -127,9 +159,14 @@ class DirectExpenseService
                 'partner_id' => $partnerId,
                 'creator_id' => $creatorId,
                 'description' => $expenseName,
+                'dpp' => $dpp,
                 'total' => $total,
                 'paid' => $paid,
                 'payable' => $payable,
+                'ppn_amount' => $ppnAmount,
+                'vat_account_id' => $vatAccountId,
+                'pph23_amount' => $pph23Amount,
+                'pph23_account_id' => $pph23AccountId,
                 'cash_lines' => $cashLines,
                 'account_id' => $accountId,
                 'payable_account_id' => $payableAccountId,
@@ -153,8 +190,11 @@ class DirectExpenseService
             'move_id' => $move['move_id'],
             'move_name' => $move['name'],
             'total' => $total,
+            'ppn_amount' => $ppnAmount,
+            'pph23_amount' => $pph23Amount,
             'paid_amount' => $paid,
             'payable_amount' => $payable,
+            'sale_entry_id' => $saleEntryId,
         ];
     }
 
@@ -164,8 +204,23 @@ class DirectExpenseService
         if (in_array($raw, ['pajak', 'tax'], true)) return 'pajak';
         if (in_array($raw, ['penarikan_owner', 'penarikan', 'prive', 'owner'], true)) return 'penarikan_owner';
         if (in_array($raw, ['pinjaman_karyawan', 'pinjaman', 'loan', 'employee_loan'], true)) return 'pinjaman_karyawan';
+        if (in_array($raw, ['bunga', 'interest'], true)) return 'bunga';
 
         return 'operasional';
+    }
+
+    private function resolveSaleEntry($raw): ?int
+    {
+        if ($raw === null || $raw === '' || (int) $raw <= 0) {
+            return null;
+        }
+        $id = (int) $raw;
+        $exists = (new Query())->from('sales_entries')->where(['id' => $id, 'deleted_at' => null])->exists();
+        if (!$exists) {
+            throw new ValidationException(['sale_entry_id' => ['Penjualan terkait tidak ditemukan.']]);
+        }
+
+        return $id;
     }
 
     private function resolveExpenseAccount(string $category, $raw): int
@@ -175,7 +230,7 @@ class DirectExpenseService
         }
         $accountId = $raw !== null && $raw !== '' && (int) $raw > 0 ? (int) $raw : null;
 
-        if ($category === 'operasional') {
+        if ($category === 'operasional' || $category === 'bunga') {
             if ($accountId !== null) {
                 $row = (new Query())->from('accounts_accounts')->select(['id', 'account_type'])->where(['id' => $accountId])->one();
                 if (!$row || !str_starts_with((string) $row['account_type'], 'expense')) {
@@ -184,6 +239,13 @@ class DirectExpenseService
                 return $accountId;
             }
             $rows = (new Query())->from('accounts_accounts')->where(['account_type' => 'expense'])->select(['id', 'code', 'name'])->orderBy(['id' => SORT_ASC])->all();
+            if ($category === 'bunga') {
+                foreach ($rows as $row) {
+                    if (preg_match('/bunga|interest/i', (string) ($row['name'] ?? ''))) {
+                        return (int) $row['id'];
+                    }
+                }
+            }
             foreach ($rows as $row) {
                 if (($row['code'] ?? '') === '600000') return (int) $row['id'];
             }
@@ -242,6 +304,67 @@ class DirectExpenseService
             'code' => '121200',
             'name' => 'Piutang Karyawan',
             'account_type' => 'asset_current',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ])->execute();
+
+        return (int) $db->getLastInsertID();
+    }
+
+    /** Akun HPP / biaya langsung untuk pengeluaran yang ditautkan ke satu penjualan. */
+    private function resolveDirectCostAccount(): int
+    {
+        $rows = (new Query())
+            ->from('accounts_accounts')
+            ->where(['account_type' => 'expense_direct_cost'])
+            ->select(['id', 'name'])
+            ->orderBy(['id' => SORT_ASC])
+            ->all();
+        foreach ($rows as $row) {
+            if (preg_match('/langsung|direct/i', (string) ($row['name'] ?? ''))) {
+                return (int) $row['id'];
+            }
+        }
+        if ($rows !== []) {
+            return (int) $rows[0]['id'];
+        }
+        $rows = (new Query())
+            ->from('accounts_accounts')
+            ->where(['account_type' => 'expense'])
+            ->select(['id', 'name'])
+            ->orderBy(['id' => SORT_ASC])
+            ->all();
+        foreach ($rows as $row) {
+            if (preg_match('/hpp|cogs|langsung/i', (string) ($row['name'] ?? ''))) {
+                return (int) $row['id'];
+            }
+        }
+
+        throw new ValidationException(['account_id' => ['Akun HPP / biaya langsung belum tersedia di Bagan Akun.']]);
+    }
+
+    /** Akun lawan saat penarikan owner belum dibayar (finance: 2140 Hutang Pemilik). */
+    private function resolveOwnerPayableAccount(): int
+    {
+        $id = (new Query())->from('accounts_accounts')->where(['code' => '214000'])->select('id')->scalar();
+        if ($id) return (int) $id;
+        foreach (['%hutang pemilik%', '%hutang kepada pemilik%', '%owner payable%'] as $pattern) {
+            $id = (new Query())
+                ->from('accounts_accounts')
+                ->where(['like', 'account_type', 'liability'])
+                ->andWhere(['like', 'name', $pattern])
+                ->select('id')
+                ->orderBy(['id' => SORT_ASC])
+                ->scalar();
+            if ($id) return (int) $id;
+        }
+
+        $db = Yii::$app->db;
+        $now = date('Y-m-d H:i:s');
+        $db->createCommand()->insert('accounts_accounts', [
+            'code' => '214000',
+            'name' => 'Hutang Pemilik',
+            'account_type' => 'liability_payable',
             'created_at' => $now,
             'updated_at' => $now,
         ])->execute();
@@ -384,12 +507,22 @@ class DirectExpenseService
 
         $lines = [[
             'account_id' => (int) $d['account_id'],
-            'debit' => $d['total'],
+            'debit' => $d['dpp'],
             'credit' => 0.0,
             'name' => $d['description'],
             'display_type' => 'product',
             'amount_residual' => 0.0,
         ]];
+        if ($d['ppn_amount'] > 0.0001) {
+            $lines[] = [
+                'account_id' => (int) $d['vat_account_id'],
+                'debit' => $d['ppn_amount'],
+                'credit' => 0.0,
+                'name' => 'PPN Masukan ' . $d['reference'],
+                'display_type' => 'tax',
+                'amount_residual' => 0.0,
+            ];
+        }
         foreach ($d['cash_lines'] as $cash) {
             $lines[] = [
                 'account_id' => (int) $cash['account_id'],
@@ -408,6 +541,16 @@ class DirectExpenseService
                 'name' => 'Hutang ' . $d['reference'],
                 'display_type' => 'payment_term',
                 'amount_residual' => $d['payable'],
+            ];
+        }
+        if ($d['pph23_amount'] > 0.0001) {
+            $lines[] = [
+                'account_id' => (int) $d['pph23_account_id'],
+                'debit' => 0.0,
+                'credit' => $d['pph23_amount'],
+                'name' => 'PPh 23 dipotong ' . $d['reference'],
+                'display_type' => 'tax',
+                'amount_residual' => 0.0,
             ];
         }
 
@@ -437,12 +580,12 @@ class DirectExpenseService
             'date' => $d['date'],
             'invoice_date' => $d['date'],
             'invoice_date_due' => $d['due_date'],
-            'amount_untaxed' => $d['total'],
-            'amount_tax' => 0,
+            'amount_untaxed' => $d['dpp'],
+            'amount_tax' => $d['ppn_amount'],
             'amount_total' => $d['total'],
             'amount_residual' => $isBill ? $d['payable'] : 0,
-            'amount_untaxed_signed' => $d['total'],
-            'amount_tax_signed' => 0,
+            'amount_untaxed_signed' => $d['dpp'],
+            'amount_tax_signed' => $d['ppn_amount'],
             'amount_total_signed' => $d['total'],
             'amount_residual_signed' => $isBill ? $d['payable'] : 0,
             'created_at' => $now,

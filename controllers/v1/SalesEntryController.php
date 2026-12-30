@@ -58,10 +58,26 @@ class SalesEntryController extends ResourceController
                 ->all();
         }
 
+        $directExpenses = [];
+        $directExpensesTotal = 0.0;
+        $linked = (new Query())
+            ->from('expenses_expenses')
+            ->where(['sale_entry_id' => (int) $entry->id, 'deleted_at' => null])
+            ->andWhere(['!=', 'state', 'cancelled'])
+            ->select(['id', 'reference', 'name', 'date', 'amount', 'ppn_amount', 'state'])
+            ->orderBy(['id' => SORT_ASC])
+            ->all();
+        foreach ($linked as $row) {
+            $directExpenses[] = $row;
+            $directExpensesTotal += (float) $row['amount'] - (float) ($row['ppn_amount'] ?? 0);
+        }
+
         return [
             'data' => $this->serialize($entry, $cfg),
             'journal_lines' => $journalLines,
             'move' => $move,
+            'direct_expenses' => $directExpenses,
+            'direct_expenses_total' => round($directExpensesTotal, 4),
         ];
     }
 }

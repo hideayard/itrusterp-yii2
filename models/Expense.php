@@ -146,12 +146,18 @@ class Expense extends BaseModel
         return $this->hasOne(User::class, ['id' => 'creator_id']);
     }
 
+    public function getSaleEntry()
+    {
+        return $this->hasOne(SalesEntry::class, ['id' => 'sale_entry_id']);
+    }
+
     public static function apiFields(): array
     {
         return [
             'id', 'reference', 'name', 'description', 'category_id', 'employee_id', 'partner_id',
             'employee_name', 'company_id', 'currency_id', 'account_id', 'journal_id', 'move_id',
             'payment_mode', 'state', 'date', 'due_date', 'paid_at', 'approved_at', 'approved_by', 'amount',
+            'ppn_persen', 'ppn_amount', 'pph23_persen', 'pph23_amount', 'sale_entry_id',
             'actual_amount', 'fund_committed_amount', 'returned_amount', 'fund_request_id',
             'settled_at', 'receipt_reference', 'notes', 'creator_id', 'created_at', 'updated_at', 'deleted_at',
         ];
@@ -161,6 +167,10 @@ class Expense extends BaseModel
     {
         return [
             'amount' => 'float',
+            'ppn_persen' => 'float',
+            'ppn_amount' => 'float',
+            'pph23_persen' => 'float',
+            'pph23_amount' => 'float',
             'actual_amount' => 'float',
             'fund_committed_amount' => 'float',
             'returned_amount' => 'float',
@@ -200,6 +210,7 @@ class Expense extends BaseModel
             'journal' => 'journal',
             'approver' => 'approver',
             'creator' => 'creator',
+            'saleEntry' => 'saleEntry',
         ];
     }
 
@@ -226,6 +237,11 @@ class Expense extends BaseModel
             'approved_at' => ['date'],
             'approved_by' => ['integer', 'exists:users'],
             'amount' => ['required', 'number', 'min_num:0'],
+            'ppn_persen' => ['number', 'min_num:0'],
+            'ppn_amount' => ['number', 'min_num:0'],
+            'pph23_persen' => ['number', 'min_num:0'],
+            'pph23_amount' => ['number', 'min_num:0'],
+            'sale_entry_id' => ['integer'],
             'actual_amount' => ['number', 'min_num:0'],
             'fund_committed_amount' => ['number', 'min_num:0'],
             'returned_amount' => ['number', 'min_num:0'],

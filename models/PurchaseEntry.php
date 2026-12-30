@@ -58,7 +58,8 @@ class PurchaseEntry extends BaseModel
     {
         return [
             'id', 'name', 'date', 'category', 'partner_id', 'vendor_name', 'reference',
-            'tax_invoice_no', 'description', 'total', 'paid_amount', 'payable_amount',
+            'tax_invoice_no', 'description', 'total', 'ppn_persen', 'ppn_amount',
+            'pph23_persen', 'pph23_amount', 'paid_amount', 'payable_amount',
             'cash_mode', 'payable_account_id', 'creditor_name', 'due_date',
             'non_sku_description', 'non_sku_value', 'asset_id', 'asset_category_id',
             'asset_account_id', 'inventory_account_id', 'move_id', 'company_id',
@@ -70,6 +71,10 @@ class PurchaseEntry extends BaseModel
     {
         return [
             'total' => 'float',
+            'ppn_persen' => 'float',
+            'ppn_amount' => 'float',
+            'pph23_persen' => 'float',
+            'pph23_amount' => 'float',
             'paid_amount' => 'float',
             'payable_amount' => 'float',
             'non_sku_value' => 'float',
